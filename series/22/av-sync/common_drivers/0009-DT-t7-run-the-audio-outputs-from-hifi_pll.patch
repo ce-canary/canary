@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sat, 28 Nov 2026 11:19:35 -0600
+Subject: [PATCH] DT: t7: run the audio outputs from hifi_pll
+
+The t7 audio outputs run from MPLLs for the 44.1 kHz family. The MPLLs
+run about 20 ppm slow, so 44.1 kHz audio drifts against video by about
+1.2 ms a minute. hifi_pll makes both families exactly.
+---
+ .../boot/dts/amlogic/coreelec_t7_common.dtsi  | 31 ++++++++++++++++++-
+ 1 file changed, 30 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi b/arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi
+--- a/arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi
++++ b/arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi
+@@ -0,14 +0,22 @@
+ 	aml_i2s2hdmi: i2s2hdmi {
+ 		compatible = "amlogic, t7-snd-tdmc";
+ 		clocks = <&clkaudio CLKID_AUDIO_MCLK_C
++				&clkc CLKID_HIFI_PLL
+ 				&clkc CLKID_HIFI_PLL
+ 				&clkc CLKID_MPLL2>;
+-		clock-names = "mclk", "clk_srcpll", "clk_src_cd";
++		clock-names = "mclk", "clk_srcpll", "clk_src_cd", "clk_src_mpll";
+ 		src-clk-freq = <491520000>;
+ 		i2s2hdmi = <1>;
+ 	};
+ 
+ 	tdm@1 {
++		clocks = <&clkaudio CLKID_AUDIO_MCLK_B
++				&clkaudio CLKID_AUDIO_MCLK_PAD1
++				&clkc CLKID_HIFI_PLL
++				&clkc CLKID_HIFI_PLL
++				&clkc CLKID_MPLL1>;
++		clock-names = "mclk", "mclk_pad", "clk_srcpll", "clk_src_cd",
++				"clk_src_mpll";
+ 		/delete-property/ tdmin-src-name;
+ 		/delete-property/ ctrl_gain;
+ 		/delete-node/ Channel_Mask;
+@@ -0,8 +0,29 @@
+ 	};
+ 
+ 	spdif@0 {
++		clocks = <&clkc CLKID_HIFI_PLL
++				&clkc CLKID_HIFI_PLL
++				&clkc CLKID_FCLK_DIV4
++				&clkaudio CLKID_AUDIO_GATE_SPDIFIN
++				&clkaudio CLKID_AUDIO_GATE_SPDIFOUT_A
++				&clkaudio CLKID_AUDIO_SPDIFIN
++				&clkaudio CLKID_AUDIO_SPDIFOUT_A
++				&clkc CLKID_MPLL0>;
++		clock-names = "sysclk", "clk_src_cd", "fixed_clk", "gate_spdifin",
++				"gate_spdifout", "clk_spdifin", "clk_spdifout",
++				"clk_src_mpll";
+ 		/delete-property/ samesource_sel;
+ 	};
++
++	spdif@1 {
++		clocks = <&clkc CLKID_HIFI_PLL
++				&clkc CLKID_HIFI_PLL
++				&clkaudio CLKID_AUDIO_GATE_SPDIFOUT_B
++				&clkaudio CLKID_AUDIO_SPDIFOUT_B
++				&clkc CLKID_MPLL3>;
++		clock-names = "sysclk", "clk_src_cd",
++				"gate_spdifout", "clk_spdifout", "clk_src_mpll";
++	};
+ };
+ 
+ &crg21_otg {

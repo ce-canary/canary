@@ -9,10 +9,10 @@ on ALSA while keep-alive silence or a muted start played out. Only the
 tail of a stream that just ended needs to play out.
 ---
  .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 23 ++++++++++++++++---
- .../AudioEngine/Engines/ActiveAE/ActiveAE.h   |  3 ++-
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.h   |  4 +++-
  .../Engines/ActiveAE/ActiveAESink.cpp         |  8 +++----
  .../Engines/ActiveAE/ActiveAESink.h           |  3 ++-
- 4 files changed, 28 insertions(+), 9 deletions(-)
+ 4 files changed, 29 insertions(+), 9 deletions(-)
 
 diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
 --- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
@@ -27,20 +27,26 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/A
              m_stats.SetSuspended(true);
              m_state = AE_TOP_CONFIGURED_SUSPEND;
              m_extDeferData = true;
-@@ -0,6 +0,13 @@
+@@ -0,9 +0,19 @@
        ++it;
    }
  
 +  if (m_streams.empty())
-+  {
-+    AEDelayStatus status;
-+    m_stats.GetDelay(status);
-+    m_streamTailEnd.Set(std::chrono::milliseconds(static_cast<int>(status.GetDelay() * 1000)));
-+  }
++    SetStreamTailEnd();
 +
    ClearDiscardedBuffers();
  }
  
++void CActiveAE::SetStreamTailEnd()
++{
++  AEDelayStatus status;
++  m_stats.GetDelay(status);
++  m_streamTailEnd.Set(std::chrono::milliseconds(static_cast<int>(status.GetDelay() * 1000)));
++}
++
+ void CActiveAE::SFlushStream(CActiveAEStream *stream)
+ {
+   while (!stream->m_processingSamples.empty())
 @@ -0,6 +0,8 @@
    config.stats = &m_stats;
    config.device = (m_sinkRequestFormat.m_dataFormat == AE_FMT_RAW) ? &m_settings.passthroughdevice :
@@ -65,15 +71,12 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/A
    {
      bool success = reply->signal == CSinkControlProtocol::ACC;
      if (!success)
-@@ -0,7 +0,13 @@
+@@ -0,7 +0,10 @@
  
            //! @todo find better solution for this gapless bites audiophile
            if (m_settings.config == AE_CONFIG_MATCH)
 +          {
-+            AEDelayStatus status;
-+            m_stats.GetDelay(status);
-+            m_streamTailEnd.Set(
-+                std::chrono::milliseconds(static_cast<int>(status.GetDelay() * 1000)));
++            SetStreamTailEnd();
              Configure(&slave->m_format);
 +          }
  
@@ -88,9 +91,17 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h b/xbmc/cores/Aud
    void DrainSink();
 -  void UnconfigureSink();
 +  void UnconfigureSink(bool drain = true);
-   // ends the pending start target of every stream, which a sink that stops playing cannot decide
-   void EndStartTargets();
    void Dispose();
+   void LoadSettings(AEAudioFormat *format = NULL);
+   void ValidateOutputDevices(bool saveChanges);
+@@ -0,6 +0,7 @@
+   void ReleaseHold();
+   CActiveAEStream* CreateStream(MsgStreamNew *streamMsg);
+   void DiscardStream(CActiveAEStream *stream);
++  void SetStreamTailEnd();
+   void SFlushStream(CActiveAEStream *stream);
+   void FlushEngine(bool discardOutput = false);
+   void ClearDiscardedBuffers();
 @@ -0,6 +0,7 @@
    unsigned int m_extErrorRetries{0};
    bool m_extDrain;

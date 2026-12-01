@@ -3,18 +3,18 @@ From: matthane <matthan.evans@icloud.com>
 Date: Sun, 8 Nov 2026 16:01:59 -0600
 Subject: [PATCH] RenderManager: set the output mode before the first frame
 
-The mode set for a new stream sits inside the render loop's wait for
-the kernel's video started flag. HDR and DV packets start on the GUI
-mode, the set drops them and they start again, and the first frames
-play on the old refresh rate. An earlier set needs the meson_hdmi
-same-mode check and amdv output query that decide the DV link format.
+The render loop sets a new stream's mode once the kernel flags video
+started, and if the player opened on DV after amdv_wait_delay frames.
+HDR and DV packets start on the GUI mode, the set drops and restarts
+them, and the first frames play on the old refresh rate. An earlier set
+needs the meson_hdmi same-mode check and amdv output query.
 ---
  xbmc/cores/VideoPlayer/VideoPlayer.cpp        |   5 +
- .../VideoRenderers/RenderManager.cpp          | 128 +++++++++++-------
+ .../VideoRenderers/RenderManager.cpp          | 130 +++++++++++-------
  .../VideoRenderers/RenderManager.h            |   8 +-
  xbmc/utils/AMLUtils.cpp                       |  12 --
  xbmc/utils/AMLUtils.h                         |   1 -
- 5 files changed, 90 insertions(+), 64 deletions(-)
+ 5 files changed, 91 insertions(+), 65 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
@@ -111,10 +111,10 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
    m_renderState = STATE_UNCONFIGURED;
 +  // ends a Configure that waits for this stream
 +  m_stateEvent.Set();
+   m_clockSync.Reset();
    m_dvdClock.GetVsyncPhase().SetPhasePeriod(0);
    m_picture.Reset();
-   m_bRenderGUI = false;
-@@ -0,54 +0,57 @@
+@@ -0,55 +0,58 @@
      {
        auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now() - m_videostarted);
  
@@ -153,6 +153,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
 -          if (res != CServiceBroker::GetWinSystem()->GetGfxContext().GetVideoResolution())
 -            aml_drop_kept_picture(true);
 -          CServiceBroker::GetWinSystem()->GetGfxContext().SetVideoResolution(res, false);
+-          UpdateDisplayFps();
 -          UpdateLatencyTweak();
 -          if (m_pRenderer)
 -            m_pRenderer->Update();
@@ -202,6 +203,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
 +    if (res != CServiceBroker::GetWinSystem()->GetGfxContext().GetVideoResolution())
 +      aml_drop_kept_picture(true);
 +    CServiceBroker::GetWinSystem()->GetGfxContext().SetVideoResolution(res, false);
++    UpdateDisplayFps();
 +    UpdateLatencyTweak();
 +    if (m_pRenderer)
 +      m_pRenderer->Update();
@@ -253,8 +255,8 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/
  
 +  void SwitchResolution();
    void UpdateLatencyTweak();
-   //! Release lead in ms without the video delay; needs m_pRenderer
-   double CalcReleaseLead();
+   //! Render thread: reads the refresh rate of the display mode when the mode changes or is applied
+   //! again
 @@ -0,6 +0,9 @@
    CCriticalSection m_presentlock;
    CCriticalSection m_datalock;

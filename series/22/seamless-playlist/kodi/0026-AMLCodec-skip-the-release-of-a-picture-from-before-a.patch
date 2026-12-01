@@ -64,7 +64,7 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
 +  return ret >= 0;
  }
  
- float CAMLCodec::GetBufferLevel(int new_chunk, int &data_len, int &free_len, int &size)
+ double CAMLCodec::GetPresentHold(uint32_t index)
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
@@ -81,11 +81,11 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/Vide
 +  bool          ReleaseFrame(const uint32_t index, uint32_t resetEpoch, bool bDrop = false);
    bool          IsOpen() const { return m_opened; }
    bool          IsRealtimeStream() const { return m_processInfo.IsRealtimeStream(); }
-   double        GetPresentHold() const { return m_presentHold; }
+   double        GetPresentHold(uint32_t index);
 @@ -0,6 +0,9 @@
-   PosixFilePtr     m_amlVideoFile;
-   std::mutex       m_amlVideoFileMutex;
    std::deque<DequeuedFrame> m_dequeuedFrames;
+   //! Under m_amlVideoFileMutex: the frame queued last without a drop, with the hold it added
+   DequeuedFrame m_lastQueued;
 +  // under m_amlVideoFileMutex: a reset drops the queue its pictures came from; the video thread
 +  // writes the epoch
 +  uint32_t         m_resetEpoch{0};

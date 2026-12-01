@@ -41,9 +41,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
          m_presentstep = PRESENT_IDLE;
          for (int i = 0; i < m_QueueSize; i++)
 @@ -0,6 +0,7 @@
+     m_discard.push_back(m_queued.front());
      m_queued.pop_front();
    }
-   PublishQueued();
 +  m_displayedPts = DVD_NOPTS_VALUE;
    m_offTimelineSource = m_presentsource;
  
@@ -61,7 +61,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
 +
  void CRenderManager::CheckEnableClockSync()
  {
-   // refresh rate can be a multiple of video fps
+   std::unique_lock lock(m_statelock);
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h

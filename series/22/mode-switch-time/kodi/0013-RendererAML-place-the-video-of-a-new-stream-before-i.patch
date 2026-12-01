@@ -9,20 +9,20 @@ pass, which runs after the first frame is released. amvideo turns the
 layer on at the first frame only if it was enabled before, and a
 Dolby Vision start can wait a vsync while it is still off.
 ---
- xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h |  2 ++
- .../VideoRenderers/HwDecRender/RendererAML.cpp       | 12 ++++++++++++
- .../VideoRenderers/HwDecRender/RendererAML.h         |  2 ++
- .../VideoPlayer/VideoRenderers/RenderManager.cpp     | 12 ++++++++++--
- .../cores/VideoPlayer/VideoRenderers/RenderManager.h |  3 ++-
- 5 files changed, 28 insertions(+), 3 deletions(-)
+ .../VideoPlayer/VideoRenderers/BaseRenderer.h      |  2 ++
+ .../VideoRenderers/HwDecRender/RendererAML.cpp     | 14 ++++++++++++++
+ .../VideoRenderers/HwDecRender/RendererAML.h       |  2 ++
+ .../VideoPlayer/VideoRenderers/RenderManager.cpp   | 12 ++++++++++--
+ .../VideoPlayer/VideoRenderers/RenderManager.h     |  3 ++-
+ 5 files changed, 30 insertions(+), 3 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h b/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
 @@ -0,6 +0,8 @@
-   virtual int GetPresentLatency() const { return -1; }
-   //! Milliseconds a stage after the release holds a frame for its successor (a deinterlacer)
-   virtual double GetPresentHold() const { return 0.0; }
+   //! Milliseconds a stage after the release (a deinterlacer) holds the frame before the one at
+   //! `index` until that one is released, known for the next frame to queue and the last queued
+   virtual double GetPresentHold(int index) const { return 0.0; }
 +  //! Places the video of a configured stream in the final output mode, before its first frame
 +  virtual void PlaceConfiguredVideo() {}
    // Render info, can be called before configure
@@ -31,14 +31,16 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h b/xbmc/cores/V
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
-@@ -0,6 +0,7 @@
+@@ -0,6 +0,9 @@
+   SetViewMode(m_videoSettings.m_ViewMode);
+   ManageRenderArea();
  
-   CAMLVideoBuffer* amli = dynamic_cast<CAMLVideoBuffer*>(picture.videoBuffer);
-   m_presentHold = amli && amli->m_amlCodec ? amli->m_amlCodec->GetPresentHold() : 0.0;
++  CAMLVideoBuffer* amli = dynamic_cast<CAMLVideoBuffer*>(picture.videoBuffer);
 +  m_configCodec = amli ? amli->m_amlCodec : nullptr;
- 
++
    int color_transfer = 0;
    const bool dv_graphics =
+       picture.hdrType == StreamHdrType::HDR_TYPE_DOLBYVISION && aml_dolby_vision_enabled();
 @@ -0,6 +0,17 @@
    m_pendingGeometry = m_prevCodec.lock();
  }
@@ -63,7 +65,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h b/x
 @@ -0,6 +0,7 @@
    virtual void WakeVsyncPresent() override;
    virtual int GetPresentLatency() const override;
-   virtual double GetPresentHold() const override;
+   virtual double GetPresentHold(int index) const override;
 +  virtual void PlaceConfiguredVideo() override;
  
    // Feature support
@@ -132,5 +134,5 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/
 +  //! false when the switch waits for the user to pick a stereo mode
 +  bool SwitchResolution();
    void UpdateLatencyTweak();
-   //! Release lead in ms without the video delay; needs m_pRenderer
-   double CalcReleaseLead();
+   //! Render thread: reads the refresh rate of the display mode when the mode changes or is applied
+   //! again

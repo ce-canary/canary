@@ -5,17 +5,16 @@ Subject: [PATCH] RendererAML: release each picture once by its buffer, not its
  pts
 
 QueueFrame also skipped a different picture with the same pts. The
-next release handed it to amlvideo, but the last picture of an input
-stayed out. Its own later release dropped the pictures queued behind
-it.
+pictures queued behind it waited until its buffer was discarded as a
+drop, and the last picture of an input stayed out.
 ---
- .../HwDecRender/RendererAML.cpp               | 49 +++++++++----------
- 1 file changed, 23 insertions(+), 26 deletions(-)
+ .../HwDecRender/RendererAML.cpp               | 47 +++++++++----------
+ 1 file changed, 22 insertions(+), 25 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
-@@ -0,37 +0,34 @@
+@@ -0,36 +0,33 @@
  std::shared_ptr<CAMLCodec> CRendererAML::QueueFrame(int index, bool setVideoRect, bool* drop)
  {
    CAMLVideoBuffer *amli = dynamic_cast<CAMLVideoBuffer *>(m_buffers[index].videoBuffer);
@@ -50,7 +49,6 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b
 -      }
 -      if (setVideoRect)
 -        amli->m_amlCodec->SetVideoRect(m_sourceRect, m_destRect);
--      m_presentHold = amli->m_amlCodec->GetPresentHold();
 -      {
 -        std::lock_guard<std::mutex> lock(m_pendingGeometryLock);
 -        m_prevCodec = amli->m_amlCodec;
@@ -65,7 +63,6 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b
 +    }
 +    if (setVideoRect)
 +      amli->m_amlCodec->SetVideoRect(m_sourceRect, m_destRect);
-+    m_presentHold = amli->m_amlCodec->GetPresentHold();
 +    {
 +      std::lock_guard<std::mutex> lock(m_pendingGeometryLock);
 +      m_prevCodec = amli->m_amlCodec;

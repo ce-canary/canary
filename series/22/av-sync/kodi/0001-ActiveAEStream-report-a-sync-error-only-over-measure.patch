@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sat, 28 Nov 2026 00:27:12 -0600
+Subject: [PATCH] ActiveAEStream: report a sync error only over measured audio
+
+The sync error is averaged over a window that starts when it is
+flushed. A window that ended without a measurement reported an error
+of 0, and untimed audio at a start could use up most of the window
+before the first timed buffer. A start was then decided on no data or
+on a fraction of a window.
+---
+ xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
+@@ -0,6 +0,8 @@
+   }
+   void Add(double error)
+   {
++    if (!m_count)
++      m_window.Set(m_interval);
+     m_buffer += error;
+     m_count++;
+   }
+@@ -0,6 +0,7 @@
+     m_buffer = 0.0;
+     m_lastError = 0.0;
+     m_count  = 0;
++    m_interval = interval;
+     m_timer.Set(interval);
+   }
+ 
+@@ -0,12 +0,13 @@
+   {
+     m_buffer = 0.0;
+     m_count = 0;
++    m_interval = interval;
+     m_timer.Set(interval);
+   }
+ 
+   bool Get(double& error, std::chrono::milliseconds interval = std::chrono::milliseconds(100))
+   {
+-    if(m_timer.IsTimePast())
++    if (m_count && m_window.IsTimePast())
+     {
+       error = Get();
+       Flush(interval);
+@@ -0,6 +0,9 @@
+   double m_lastError;
+   int m_count;
+   XbmcThreads::EndTime<> m_timer;
++  // the averaging window opens at its first measurement
++  XbmcThreads::EndTime<> m_window;
++  std::chrono::milliseconds m_interval{100};
+ };
+ 
+ class CActiveAEStreamBuffers

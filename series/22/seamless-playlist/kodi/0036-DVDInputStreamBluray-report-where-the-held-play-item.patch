@@ -5,8 +5,8 @@ Subject: [PATCH] DVDInputStreamBluray: report where the held play item ends
 
 A play item runs on the title timeline from its in time to its out time,
 and its last picture can come well before the out time. The read is held
-at a join, a timed still or a title end once the item's data is read, and
-nothing told the player when that item's presentation ends.
+at a join, a timed still or a title end once the item's data is read,
+and nothing told the player when that item's presentation ends.
 ---
  .../DVDInputStreams/DVDInputStreamBluray.cpp  | 36 +++++++++++++++++++
  .../DVDInputStreams/DVDInputStreamBluray.h    |  5 +++

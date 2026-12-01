@@ -1,0 +1,310 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sat, 31 Oct 2026 23:23:51 -0500
+Subject: [PATCH] RendererAML: report the latency of the video plane
+
+The release lead uses the swap-chain estimate of the display latency,
+(noofbuffers + 1) vsyncs, but a frame the vsync presenter queues is
+live two vsyncs later. The deinterlacer holds a field until the next
+frame is queued. amlvideo marks fields only when the kernel reports
+them at dequeue. The vsync and video threads must not read the mode.
+---
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  | 39 ++++++++++++++++++-
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.h    |  7 ++++
+ xbmc/cores/VideoPlayer/VideoPlayer.cpp        |  1 +
+ .../VideoPlayer/VideoRenderers/BaseRenderer.h |  5 +++
+ .../HwDecRender/RendererAML.cpp               | 26 +++++++++++++
+ .../VideoRenderers/HwDecRender/RendererAML.h  |  2 +
+ .../VideoRenderers/RenderManager.cpp          | 22 ++++++++++-
+ .../VideoRenderers/RenderManager.h            | 11 ++++++
+ 8 files changed, 111 insertions(+), 2 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+@@ -0,6 +0,18 @@
+   pts += PTS_US64_BASE;
+   return pts >= 1.0 ? static_cast<uint64_t>(pts) : UINT64_0;
+ }
++
++// the deinterlacer shows a field once the next frame is queued, so the release of a frame
++// after a field comes early by the gap between the two
++double PresentHold(uint64_t pts, uint64_t previousPts, bool previousDeinterlaced)
++{
++  // a pts counted up from 0 after a missed lookup has no gap to a real one
++  if (!previousDeinterlaced || previousPts < PTS_US64_BASE / 2 || pts < PTS_US64_BASE / 2 ||
++      pts <= previousPts)
++    return 0.0;
++
++  return static_cast<double>(pts - previousPts) * 1000 / DVD_TIME_BASE;
++}
+ } // namespace
+ 
+ #define EXTERNAL_PTS    (1)
+@@ -0,6 +0,7 @@
+     std::lock_guard<std::mutex> lock(m_amlVideoFileMutex);
+     closing.swap(m_amlVideoFile);
+     m_dequeuedFrames.clear();
++    m_lastQueued = {};
+   }
+   closing.reset();
+ 
+@@ -0,6 +0,7 @@
+     // codec_reset empties the amlvideo queue, so frames dequeued before it are not queued back
+     std::lock_guard<std::mutex> lock(m_amlVideoFileMutex);
+     m_dequeuedFrames.clear();
++    m_lastQueued = {};
+   }
+   m_dll->codec_set_video_delay_limited_ms(&am_private->vcodec, 1000);
+ 
+@@ -0,6 +0,13 @@
+ 
+     if (front.drop)
+       vbuf.flags |= V4L2_BUF_FLAG_DONE;
++    else
++    {
++      // the deinterlacer takes no frame queued as done
++      const double hold = PresentHold(front.pts, m_lastQueued.pts, m_lastQueued.deinterlaced);
++      m_lastQueued = front;
++      m_lastQueued.hold = hold;
++    }
+ 
+     CLog::Log(LOGDEBUG, LOGVIDEO, "CAMLCodec::ReleaseFrame idx:{:d}, drop:{:d}",
+       front.index, static_cast<int>(front.drop));
+@@ -0,6 +0,18 @@
+   return ret;
+ }
+ 
++double CAMLCodec::GetPresentHold(uint32_t index)
++{
++  std::lock_guard<std::mutex> lock(m_amlVideoFileMutex);
++
++  auto frame = std::find_if(m_dequeuedFrames.begin(), m_dequeuedFrames.end(),
++                            [index](const DequeuedFrame& f) { return f.index == index; });
++  if (frame != m_dequeuedFrames.end())
++    return PresentHold(frame->pts, m_lastQueued.pts, m_lastQueued.deinterlaced);
++
++  return index == m_lastQueued.index ? m_lastQueued.hold : 0.0;
++}
++
+ float CAMLCodec::GetBufferLevel(int new_chunk, int &data_len, int &free_len, int &size)
+ {
+   struct buf_status bs;
+@@ -0,8 +0,12 @@
+ 
+     m_bufferIndex = vbuf.index;
+ 
++    // the deinterlacer passes fields through in a trick mode
++    const bool deinterlaced = (vbuf.field == V4L2_FIELD_TOP || vbuf.field == V4L2_FIELD_BOTTOM) &&
++                              (m_speed == DVD_PLAYSPEED_NORMAL || m_speed == DVD_PLAYSPEED_PAUSE);
++
+     std::lock_guard<std::mutex> lock(m_amlVideoFileMutex);
+-    m_dequeuedFrames.push_back({vbuf.index});
++    m_dequeuedFrames.push_back({vbuf.index, m_cur_pts, deinterlaced});
+   }
+   else if (ret != EAGAIN)
+   {
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
+@@ -0,6 +0,7 @@
+   int           ReleaseFrame(const uint32_t index, bool bDrop = false);
+   bool          IsOpen() const { return m_opened; }
+   bool          IsRealtimeStream() const { return m_processInfo.IsRealtimeStream(); }
++  double        GetPresentHold(uint32_t index);
+ 
+   static int    PollFrame();
+   static void   SetPollDevice(int device);
+@@ -0,8 +0,12 @@
+   struct DequeuedFrame
+   {
+     uint32_t index{0};
++    uint64_t pts{0};
++    bool deinterlaced{false};
+     bool released{false};
+     bool drop{false};
++    // set only in m_lastQueued
++    double hold{0.0};
+   };
+ 
+   DllLibAmCodec   *m_dll;
+@@ -0,6 +0,8 @@
+   PosixFilePtr     m_amlVideoFile;
+   std::mutex       m_amlVideoFileMutex;
+   std::deque<DequeuedFrame> m_dequeuedFrames;
++  //! Under m_amlVideoFileMutex: the frame queued last without a drop, with the hold it added
++  DequeuedFrame m_lastQueued;
+   std::string      m_defaultVfmMap;
+ 
+   static std::atomic_flag  m_pollSync;
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+--- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+@@ -0,6 +0,7 @@
+ 
+ void CVideoPlayer::OnResetDisplay()
+ {
++  m_renderManager.OnResetDisplay();
+   if (!m_displayLost)
+     return;
+ 
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h b/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
+@@ -0,6 +0,11 @@
+   virtual bool PresentFrame(int index) { return false; }
+   //! Makes the vsync thread run a step now instead of at the next vsync
+   virtual void WakeVsyncPresent() {}
++  //! Vsyncs from the release of a frame to its scan-out, -1 when unknown
++  virtual int GetPresentLatency() const { return -1; }
++  //! Milliseconds a stage after the release (a deinterlacer) holds the frame before the one at
++  //! `index` until that one is released, known for the next frame to queue and the last queued
++  virtual double GetPresentHold(int index) const { return 0.0; }
+   // Render info, can be called before configure
+   virtual CRenderInfo GetRenderInfo() { return CRenderInfo(); }
+   virtual void Update() = 0;
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
+@@ -0,6 +0,12 @@
+ #include "windowing/WinSystem.h"
+ #include "windowing/amlogic/WinSystemAmlogic.h"
+ 
++namespace
++{
++// queued in one vsync, picked at the next and live one later
++constexpr int PLANE_PRESENT_VSYNCS = 2;
++} // namespace
++
+ CRendererAML::CRendererAML()
+  : m_prevVPts(DVD_NOPTS_VALUE)
+  , m_bConfigured(false)
+@@ -0,6 +0,26 @@
+   CAMLCodec::RequestVsyncStep();
+ }
+ 
++int CRendererAML::GetPresentLatency() const
++{
++  // only the vsync presenter releases frames at the vsync
++  return m_vsyncPresent ? PLANE_PRESENT_VSYNCS : -1;
++}
++
++double CRendererAML::GetPresentHold(int index) const
++{
++  if (!m_vsyncPresent || index < 0)
++    return 0.0;
++
++  CAMLVideoBuffer* amli = dynamic_cast<CAMLVideoBuffer*>(m_buffers[index].videoBuffer);
++  if (!amli)
++    return 0.0;
++
++  // a released frame has handed its codec on
++  const std::shared_ptr<CAMLCodec> codec = amli->m_amlCodec ? amli->m_amlCodec : m_prevCodec.lock();
++  return codec ? codec->GetPresentHold(amli->m_bufferIndex) : 0.0;
++}
++
+ bool CRendererAML::PresentFrame(int index)
+ {
+   // the first frame after a reset is queued as a drop on live stream and never shows
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
+@@ -0,6 +0,8 @@
+   virtual bool WaitVsync() override;
+   virtual bool PresentFrame(int index) override;
+   virtual void WakeVsyncPresent() override;
++  virtual int GetPresentLatency() const override;
++  virtual double GetPresentHold(int index) const override;
+ 
+   // Feature support
+   virtual bool Supports(ESCALINGMETHOD method) const override { return false; };
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+@@ -0,6 +0,7 @@
+ void CRenderManager::FrameMove()
+ {
+   bool firstFrame = false;
++  UpdateDisplayFps();
+   UpdateResolution();
+ 
+   {
+@@ -0,6 +0,17 @@
+     m_latencyTweak.load(), refresh, res.iScreenHeight, isHDRUsed);
+ }
+ 
++void CRenderManager::UpdateDisplayFps()
++{
++  const RESOLUTION res = CServiceBroker::GetWinSystem()->GetGfxContext().GetVideoResolution();
++  if (res == m_displayFpsResolution && !m_displayFpsStale)
++    return;
++
++  m_displayFpsStale = false;
++  m_displayFpsResolution = res;
++  m_displayFps = static_cast<double>(CServiceBroker::GetWinSystem()->GetGfxContext().GetFPS());
++}
++
+ void CRenderManager::UpdateResolution()
+ {
+   if (m_bTriggerUpdateResolution)
+@@ -0,6 +0,7 @@
+           RESOLUTION res = CResolutionUtils::ChooseBestResolution(
+               m_fps, m_picture.iWidth, m_picture.iHeight, !m_picture.stereoMode.empty());
+           CServiceBroker::GetWinSystem()->GetGfxContext().SetVideoResolution(res, false);
++          UpdateDisplayFps();
+           UpdateLatencyTweak();
+           if (m_pRenderer)
+             m_pRenderer->Update();
+@@ -0,9 +0,16 @@
+       1.0 / static_cast<double>(CServiceBroker::GetWinSystem()->GetGfxContext().GetFPS()) *
+       DVD_TIME_BASE;
+ 
++  const int presentLatency = m_pRenderer->GetPresentLatency();
++  const double displayLatency =
++      presentLatency >= 0
++          ? presentLatency * 1000.0 / m_displayFps + m_pRenderer->GetPresentHold(m_queued.front())
++          : static_cast<double>(
++                CServiceBroker::GetWinSystem()->GetGfxContext().GetDisplayLatency());
++
+   m_displayLatency = DVD_MSEC_TO_TIME(
+       m_latencyTweak +
+-      static_cast<double>(CServiceBroker::GetWinSystem()->GetGfxContext().GetDisplayLatency()) -
++      displayLatency -
+       m_videoDelay -
+       static_cast<double>(CServiceBroker::GetWinSystem()->GetFrameLatencyAdjustment()));
+ 
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+@@ -0,6 +0,8 @@
+ 
+   int GetSkippedFrames()  { return m_QueueSkip; }
+   void DisplayReset() { m_displayReset = true; }
++  //! Any thread: a display mode was applied, so the next FrameMove reads its refresh rate again
++  void OnResetDisplay() { m_displayFpsStale = true; }
+ 
+   bool Configure(const VideoPicture& picture, float fps, unsigned int orientation, int buffers = 0);
+   bool AddVideoPicture(const VideoPicture& picture, volatile std::atomic_bool& bStop, EINTERLACEMETHOD deintMethod, bool wait);
+@@ -0,6 +0,9 @@
+   void ServiceVideoCaptures();
+ 
+   void UpdateLatencyTweak();
++  //! Render thread: reads the refresh rate of the display mode when the mode changes or is applied
++  //! again
++  void UpdateDisplayFps();
+   void CheckEnableClockSync();
+ 
+   //! The vsync thread picks and presents; the render loop draws the frame it last presented
+@@ -0,6 +0,12 @@
+   std::atomic<double> m_latencyTweak{0.0};
+   /// Display latency updated in PrepareNextRender in DVD clock units, includes m_latencyTweak
+   std::atomic<double> m_displayLatency = 0.0;
++  //! Set by the render thread, read by any thread: the refresh rate of the display mode
++  std::atomic<double> m_displayFps{0.0};
++  //! Render thread: the display mode m_displayFps was read from
++  RESOLUTION m_displayFpsResolution{RES_INVALID};
++  //! Set by any thread at a mode apply, cleared by the render thread when it reads m_displayFps
++  std::atomic_bool m_displayFpsStale{true};
+   std::atomic_int m_videoDelay = {};
+ 
+   int m_QueueSize = 2;

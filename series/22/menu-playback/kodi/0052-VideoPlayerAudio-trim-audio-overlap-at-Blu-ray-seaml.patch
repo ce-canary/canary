@@ -6,7 +6,7 @@ Subject: [PATCH] VideoPlayerAudio: trim audio overlap at Blu-ray seamless
 
 Blu-ray packets are on title time, so the authored audio overlap of a
 seamless join reaches the audio player as a pts step back. It builds up
-across joins until the 50 ms sync correction fires and holds a video
+across joins until a sync correction moves the clock and holds a video
 frame, in passthrough and in PCM alike. Decoded audio can drop single
 samples, while passthrough frames cannot be cut.
 ---
@@ -65,25 +65,25 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp b/xbmc/cores/VideoPlaye
 @@ -0,6 +0,8 @@
      SwitchCodecIfNeeded();
  
-   m_audioClock = 0;
+   m_audioClock = DVD_NOPTS_VALUE;
 +  m_overlapLag = 0.0;
 +  m_overlapClock = false;
    m_stalled = m_messageQueue.GetPacketCount(CDVDMsg::DEMUXER_PACKET) == 0;
  
    m_prevsynctype = -1;
 @@ -0,6 +0,8 @@
-         startCut = std::max(0.0, pts - (m_audioClock - delay));
-       m_audioSink.SetStartCut(startCut);
-       m_audioClock = pts + delay;
+       // a stream that has stamped no frame yet starts where the player places it
+       if (m_audioClock == DVD_NOPTS_VALUE)
+         m_audioClock = pts + delay;
 +      m_overlapLag = 0.0;
 +      m_overlapClock = false;
-       if (m_speed != DVD_PLAYSPEED_PAUSE)
+       m_audioSink.SetSeekStart(resync.seekStart);
+       if (m_speed != DVD_PLAYSPEED_PAUSE && !m_paused)
          m_audioSink.Resume();
-       m_syncState = IDVDStreamPlayer::SYNC_INSYNC;
 @@ -0,6 +0,8 @@
        m_audioSink.Flush();
        m_stalled = true;
-       m_audioClock = 0;
+       m_audioClock = DVD_NOPTS_VALUE;
 +      m_overlapLag = 0.0;
 +      m_overlapClock = false;
        audioframe.nb_frames = 0;
@@ -92,7 +92,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp b/xbmc/cores/VideoPlaye
 @@ -0,6 +0,8 @@
        m_audioSink.Flush();
        m_stalled = true;
-       m_audioClock = 0;
+       m_audioClock = DVD_NOPTS_VALUE;
 +      m_overlapLag = 0.0;
 +      m_overlapClock = false;
        audioframe.nb_frames = 0;

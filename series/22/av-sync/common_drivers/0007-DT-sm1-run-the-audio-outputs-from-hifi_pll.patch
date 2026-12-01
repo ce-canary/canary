@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sat, 28 Nov 2026 11:19:35 -0600
+Subject: [PATCH] DT: sm1: run the audio outputs from hifi_pll
+
+The sm1 audio outputs run from MPLLs for both rate families. The MPLLs
+run about 20 ppm slow, so audio drifts against video by about 1.2 ms a
+minute. hifi_pll makes both families exactly.
+---
+ .../boot/dts/amlogic/coreelec_sm1_common.dtsi | 33 ++++++++++++++++++-
+ 1 file changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/amlogic/coreelec_sm1_common.dtsi b/arch/arm64/boot/dts/amlogic/coreelec_sm1_common.dtsi
+--- a/arch/arm64/boot/dts/amlogic/coreelec_sm1_common.dtsi
++++ b/arch/arm64/boot/dts/amlogic/coreelec_sm1_common.dtsi
+@@ -0,18 +0,49 @@
+ 	aml_i2s2hdmi: i2s2hdmi {
+ 		compatible = "amlogic, sm1-snd-tdmc";
+ 		clocks = <&clkaudio CLKID_AUDIO_MCLK_C
++				 &clkc CLKID_HIFI_PLL
++				 &clkc CLKID_HIFI_PLL
+ 				 &clkc CLKID_MPLL2>;
+-		clock-names = "mclk", "clk_srcpll";
++		clock-names = "mclk", "clk_srcpll", "clk_src_cd", "clk_src_mpll";
+ 	};
+ 
+ 	tdmb: tdm@1 {
++		clocks = <&clkaudio CLKID_AUDIO_MCLK_B
++				&clkc CLKID_HIFI_PLL
++				&clkc CLKID_MPLL0
++				&clkaudio CLKID_AUDIO_SPDIFOUT_A
++				&clkc CLKID_HIFI_PLL
++				&clkc CLKID_MPLL1>;
++		clock-names = "mclk", "clk_srcpll", "samesource_srcpll",
++				"samesource_clk", "clk_src_cd", "clk_src_mpll";
+ 		/delete-property/ start_clk_enable;
+ 		/delete-property/ clk_tuning_enable;
+ 	};
+ 
+ 	spdifa: spdif@0 {
++		clocks = <&clkc CLKID_HIFI_PLL
++				&clkc CLKID_HIFI_PLL
++				&clkc CLKID_FCLK_DIV4
++				&clkaudio CLKID_AUDIO_GATE_SPDIFIN
++				&clkaudio CLKID_AUDIO_GATE_SPDIFOUT_A
++				&clkaudio CLKID_AUDIO_SPDIFIN
++				&clkaudio CLKID_AUDIO_SPDIFOUT_A
++				&clkc CLKID_MPLL0>;
++		clock-names = "sysclk", "clk_src_cd", "fixed_clk", "gate_spdifin",
++				"gate_spdifout", "clk_spdifin", "clk_spdifout",
++				"clk_src_mpll";
+ 		/delete-property/ clk_tuning_enable;
+ 	};
++
++	spdifb: spdif@1 {
++		clocks = <&clkc CLKID_HIFI_PLL
++				&clkc CLKID_HIFI_PLL
++				&clkaudio CLKID_AUDIO_GATE_SPDIFOUT_B
++				&clkaudio CLKID_AUDIO_SPDIFOUT_B
++				&clkc CLKID_MPLL3>;
++		clock-names = "sysclk", "clk_src_cd",
++				"gate_spdifout", "clk_spdifout", "clk_src_mpll";
++	};
+ };
+ 
+ &aml_wifi {

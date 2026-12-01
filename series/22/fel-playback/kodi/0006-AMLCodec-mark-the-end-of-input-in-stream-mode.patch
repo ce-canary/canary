@@ -63,8 +63,8 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
    m_dst_rect.SetRect(0, 0, 0, 0);
    m_zoom = -1.0f;
 @@ -0,6 +0,8 @@
-     std::lock_guard<std::mutex> lock(m_amlVideoFileMutex);
      m_dequeuedFrames.clear();
+     m_lastQueued = {};
    }
 +  ClearInputEnd();
 +  m_inputWritten = false;

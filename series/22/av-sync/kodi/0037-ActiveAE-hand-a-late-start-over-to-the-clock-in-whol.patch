@@ -1,23 +1,31 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: matthane <matthan.evans@icloud.com>
-Date: Sat, 31 Oct 2026 23:58:05 -0500
+Date: Sat, 31 Oct 2026 23:57:34 -0500
 Subject: [PATCH] ActiveAE: hand a late start over to the clock in whole vsyncs
 
 A late start of decoded audio plays and is left to the player's clock,
 whose drift path moves it by at most one content frame under a vsync
 adjust and not at all under a speed adjust. Audio starts off by the
-rest. A move by part of a vsync also shifts the clock sync phase.
+rest. A move by part of a vsync shifts the clock sync phase, whose
+period only the render manager knows.
 ---
- .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 138 ++++++++++++------
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 135 ++++++++++++------
  .../AudioEngine/Engines/ActiveAE/ActiveAE.h   |   3 +
  .../Engines/ActiveAE/ActiveAEStream.h         |   4 +
- xbmc/cores/AudioEngine/Interfaces/AEStream.h  |   2 +
- xbmc/cores/VideoPlayer/AudioSinkAE.cpp        |   9 +-
- xbmc/cores/VideoPlayer/AudioSinkAE.h          |   3 +-
+ xbmc/cores/AudioEngine/Interfaces/AEStream.h  |   4 +
+ xbmc/cores/VideoPlayer/AudioSinkAE.cpp        |  17 ++-
+ xbmc/cores/VideoPlayer/AudioSinkAE.h          |   4 +-
+ xbmc/cores/VideoPlayer/CMakeLists.txt         |   4 +-
  xbmc/cores/VideoPlayer/DVDClock.cpp           |  10 +-
- xbmc/cores/VideoPlayer/DVDClock.h             |   4 +-
+ xbmc/cores/VideoPlayer/DVDClock.h             |   9 +-
  xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp   |   6 +-
- 9 files changed, 124 insertions(+), 55 deletions(-)
+ .../VideoRenderers/RenderManager.cpp          |  18 ++-
+ .../VideoRenderers/RenderManager.h            |   1 +
+ xbmc/cores/VideoPlayer/VsyncPhase.cpp         |  26 ++++
+ xbmc/cores/VideoPlayer/VsyncPhase.h           |  29 ++++
+ 14 files changed, 213 insertions(+), 57 deletions(-)
+ create mode 100644 xbmc/cores/VideoPlayer/VsyncPhase.cpp
+ create mode 100644 xbmc/cores/VideoPlayer/VsyncPhase.h
 
 diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
 --- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
@@ -25,16 +33,16 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/A
 @@ -0,6 +0,7 @@
        if (!str.m_syncPaused)
          str.m_syncState = stream->m_syncState;
-       str.m_lateStartHandedOver = stream->m_lateStartHandedOver;
-+      str.m_exactStart = stream->m_exactStart;
+       str.m_syncErrorHandedOver = stream->m_lateStartHandedOver;
++      str.m_exactHandover = stream->m_exactHandover;
        str.m_syncError = stream->m_syncError.GetLastError(str.m_errorTime);
        if (stream->m_processingBuffers)
        {
 @@ -0,6 +0,7 @@
        info.errortime = str.m_errorTime;
        info.state = str.m_syncState;
-       info.lateStartHandedOver = str.m_lateStartHandedOver;
-+      info.exactStart = str.m_exactStart;
+       info.syncErrorHandedOver = str.m_syncErrorHandedOver;
++      info.exactHandover = str.m_exactHandover;
        info.rr = str.m_resampleRatio;
        str.m_errorTimeTaken = str.m_errorTime;
        return;
@@ -77,15 +85,15 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/A
  {
    if (m_mode == MODE_RAW)
 @@ -0,6 +0,8 @@
-     stream->m_pauseBurstCarry = 0.0;
      stream->m_silentSinceSyncStart = true;
-     stream->m_startCut = stream->m_pClock->TakeStartCut();
+     stream->m_seekStart = stream->m_pClock->TakeSeekStart() || stream->m_seekStart;
+     stream->m_startCut = 0.0;
 +    stream->m_startPad = 0.0;
-+    stream->m_exactStart = false;
++    stream->m_exactHandover = false;
      stream->m_syncSinkReports = m_stats.GetSinkReports();
      CLog::Log(LOGDEBUG,"ActiveAE - start sync of audio stream");
    }
-@@ -0,14 +0,22 @@
+@@ -0,14 +0,19 @@
    }
  
    // Without resampling, the player moves its clock to the audio once the error exceeds its own
@@ -98,10 +106,7 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/A
 +  const bool clockFollowsAudio{!stream->m_resampleMode};
 +  double phasePeriod{0.0};
 +  if (clockFollowsAudio && stream->m_syncState == CAESyncInfo::AESyncState::SYNC_MUTE)
-+  {
-+    double shift{0.0};
-+    stream->m_pClock->GetSyncPhaseId(shift, phasePeriod);
-+  }
++    phasePeriod = stream->m_pClock->GetSyncPhasePeriod();
    const auto keepAudible = [&](double syncError)
    {
 -    return fabs(syncError) <= startThreshold ||
@@ -119,7 +124,7 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/A
      // a long average can span a step, so the error to correct is measured anew
      stream->m_syncErrorBooked = false;
 +    stream->m_startPad = 0.0;
-+    stream->m_exactStart = false;
++    stream->m_exactHandover = false;
      stream->m_syncError.SetErrorInterval(100ms);
      CLog::Log(LOGDEBUG, "ActiveAE::SyncStream - average error {:f} above threshold of {:f}", error,
                threshold);
@@ -136,7 +141,7 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/A
 +      {
 +        handover = -std::ceil(-error / phasePeriod) * phasePeriod;
 +        stream->m_startPad = error - handover;
-+        stream->m_exactStart = true;
++        stream->m_exactHandover = true;
 +      }
        stream->m_syncState = CAESyncInfo::AESyncState::SYNC_INSYNC;
        stream->m_syncError.Flush(1000ms);
@@ -237,8 +242,8 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h b/xbmc/cores/Aud
 @@ -0,6 +0,7 @@
      unsigned int m_errorTimeTaken{0};
      CAESyncInfo::AESyncState m_syncState;
-     bool m_lateStartHandedOver{false};
-+    bool m_exactStart{false};
+     bool m_syncErrorHandedOver{false};
++    bool m_exactHandover{false};
      // paused by the player since the engine last restarted the stream's sync
      bool m_syncPaused{false};
    };
@@ -248,20 +253,20 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h b/xbmc/cores/Aud
    void MuteSamples(CActiveAEStream* stream, CSampleBuffer* buf);
 +  // makes `buf` a pause of up to `ms`, returns the ms it holds
 +  double FillSyncPad(CActiveAEStream* stream, CSampleBuffer* buf, double ms);
-   // takes up to `ms` from the front of `buf`, returns the ms taken
+   // takes about `ms` from the front of `buf`, whole frames in passthrough and transcode, returns
+   // the ms taken
    double SkipSyncSamples(CActiveAEStream* stream, CSampleBuffer* buf, double ms);
- 
 diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
 --- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
 +++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
 @@ -0,6 +0,10 @@
-   bool m_syncErrorBooked{false};
-   // ms of audio the clock start left out on purpose, skipped before the start sync measures
+   bool m_seekStart{false};
+   // ms of audio behind the clock at a seek start, skipped before the start sync measures again
    double m_startCut{0.0};
 +  // ms of silence a late start handed over in whole phase periods still owes
 +  double m_startPad{0.0};
 +  // whether the start error handed over is in whole phase periods
-+  bool m_exactStart{false};
++  bool m_exactHandover{false};
    // the sink reports counted when the start sync began
    unsigned int m_syncSinkReports{0};
  };
@@ -269,11 +274,20 @@ diff --git a/xbmc/cores/AudioEngine/Interfaces/AEStream.h b/xbmc/cores/AudioEngi
 --- a/xbmc/cores/AudioEngine/Interfaces/AEStream.h
 +++ b/xbmc/cores/AudioEngine/Interfaces/AEStream.h
 @@ -0,6 +0,8 @@
+   virtual double GetClockSpeed() { return 1.0; }
+   //! Whether the clock starts after a seek, once per start
+   virtual bool TakeSeekStart() { return false; }
++  //! Clock moves by whole multiples of the period in ms keep the display sync, 0 if none
++  virtual double GetSyncPhasePeriod() { return 0.0; }
+ };
+ 
+ class CAESyncInfo
+@@ -0,6 +0,8 @@
    AESyncState state;
    //! The error is a late start the engine left to the player's clock
-   bool lateStartHandedOver{false};
+   bool syncErrorHandedOver{false};
 +  //! The start error is in whole phase periods, for the clock to move by in full
-+  bool exactStart{false};
++  bool exactHandover{false};
  };
  
  /**
@@ -283,57 +297,72 @@ diff --git a/xbmc/cores/VideoPlayer/AudioSinkAE.cpp b/xbmc/cores/VideoPlayer/Aud
 @@ -0,6 +0,7 @@
    m_bPaused = true;
    m_playingPts = DVD_NOPTS_VALUE;
-   m_startSyncError = false;
-+  m_startSyncErrorExact = false;
-   m_startCut = 0.0;
+   m_syncErrorHandedOver = false;
++  m_exactHandover = false;
  }
  
+ unsigned int CAudioSinkAE::AddPackets(const DVDAudioFrame &audioframe)
 @@ -0,6 +0,7 @@
      if (newTime != m_syncErrorTime)
      {
-       m_startSyncError = info.lateStartHandedOver;
-+      m_startSyncErrorExact = m_startSyncError && info.exactStart;
+       m_syncErrorHandedOver = info.syncErrorHandedOver;
++      m_exactHandover = m_syncErrorHandedOver && info.exactHandover;
        m_syncErrorTime = info.errortime;
        m_syncError = info.error / 1000 * DVD_TIME_BASE;
        m_resampleRatio = info.rr;
 @@ -0,6 +0,7 @@
      m_syncErrorTime = 0;
      m_syncError = 0.0;
-     m_startSyncError = false;
-+    m_startSyncErrorExact = false;
+     m_syncErrorHandedOver = false;
++    m_exactHandover = false;
    }
  
    // Use wall-clock deadline independent of playback speed (fixes dimensional error
 @@ -0,6 +0,7 @@
    m_syncError = 0.0;
    m_syncErrorTime = 0;
-   m_startSyncError = false;
-+  m_startSyncErrorExact = false;
+   m_syncErrorHandedOver = false;
++  m_exactHandover = false;
  }
  
  void CAudioSinkAE::Resume()
 @@ -0,6 +0,7 @@
    m_syncError = 0.0;
    m_syncErrorTime = 0;
-   m_startSyncError = false;
-+  m_startSyncErrorExact = false;
-   m_startCut = 0.0;
+   m_syncErrorHandedOver = false;
++  m_exactHandover = false;
+   m_seekStart = false;
  }
  
 @@ -0,10 +0,12 @@
    m_syncError += correction;
  }
  
--bool CAudioSinkAE::TakeStartSyncError()
-+bool CAudioSinkAE::TakeStartSyncError(bool& exact)
+-bool CAudioSinkAE::TakeHandedOverSyncError()
++bool CAudioSinkAE::TakeHandedOverSyncError(bool& exact)
  {
-   const bool startSyncError{m_startSyncError};
-+  exact = m_startSyncError && m_startSyncErrorExact;
-   m_startSyncError = false;
-+  m_startSyncErrorExact = false;
-   return startSyncError;
+   const bool handedOver{m_syncErrorHandedOver};
++  exact = m_syncErrorHandedOver && m_exactHandover;
+   m_syncErrorHandedOver = false;
++  m_exactHandover = false;
+   return handedOver;
  }
  
+@@ -0,6 +0,14 @@
+     return 1.0;
+ }
+ 
++double CAudioSinkAE::GetSyncPhasePeriod()
++{
++  if (!m_pClock)
++    return 0.0;
++
++  return m_pClock->GetVsyncPhase().GetPhasePeriod() / DVD_TIME_BASE * 1000;
++}
++
+ bool CAudioSinkAE::TakeSeekStart()
+ {
+   return m_seekStart.exchange(false);
 diff --git a/xbmc/cores/VideoPlayer/AudioSinkAE.h b/xbmc/cores/VideoPlayer/AudioSinkAE.h
 --- a/xbmc/cores/VideoPlayer/AudioSinkAE.h
 +++ b/xbmc/cores/VideoPlayer/AudioSinkAE.h
@@ -341,19 +370,48 @@ diff --git a/xbmc/cores/VideoPlayer/AudioSinkAE.h b/xbmc/cores/VideoPlayer/Audio
    double GetDelay(); // returns the time it takes to play a packet if we add one at this time
    double GetSyncError();
    void SetSyncErrorCorrection(double correction);
--  bool TakeStartSyncError();
-+  bool TakeStartSyncError(bool& exact);
-   void SetStartCut(double cut);
+-  bool TakeHandedOverSyncError();
++  bool TakeHandedOverSyncError(bool& exact);
+   void SetSeekStart(bool seekStart);
  
    /*!
 @@ -0,6 +0,7 @@
+   double GetClock() override;
+   double GetClockSpeed() override;
+   bool TakeSeekStart() override;
++  double GetSyncPhasePeriod() override;
+ 
+   CAEStreamInfo::DataType GetPassthroughStreamType(AVCodecID codecId, int samplerate, int profile);
+ 
+@@ -0,6 +0,7 @@
    double m_syncError;
    unsigned int m_syncErrorTime;
-   bool m_startSyncError{false};
-+  bool m_startSyncErrorExact{false};
-   std::atomic<double> m_startCut{0.0};
+   bool m_syncErrorHandedOver{false};
++  bool m_exactHandover{false};
+   std::atomic<bool> m_seekStart{false};
    double m_resampleRatio = 0.0; // invalid
    CCriticalSection m_critSection;
+diff --git a/xbmc/cores/VideoPlayer/CMakeLists.txt b/xbmc/cores/VideoPlayer/CMakeLists.txt
+--- a/xbmc/cores/VideoPlayer/CMakeLists.txt
++++ b/xbmc/cores/VideoPlayer/CMakeLists.txt
+@@ -0,7 +0,8 @@
+             VideoPlayerSubtitle.cpp
+             VideoPlayerTeletext.cpp
+             VideoPlayerVideo.cpp
+-            VideoReferenceClock.cpp)
++            VideoReferenceClock.cpp
++            VsyncPhase.cpp)
+ 
+ set(HEADERS AudioSinkAE.h
+             DVDClock.h
+@@ -0,6 +0,7 @@
+             VideoPlayerTeletext.h
+             VideoPlayerVideo.h
+             VideoReferenceClock.h
++            VsyncPhase.h
+             Interface/StreamInfo.h
+             Interface/DemuxPacket.h
+             Interface/DemuxCrypto.h
 diff --git a/xbmc/cores/VideoPlayer/DVDClock.cpp b/xbmc/cores/VideoPlayer/DVDClock.cpp
 --- a/xbmc/cores/VideoPlayer/DVDClock.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDClock.cpp
@@ -390,6 +448,14 @@ diff --git a/xbmc/cores/VideoPlayer/DVDClock.cpp b/xbmc/cores/VideoPlayer/DVDClo
 diff --git a/xbmc/cores/VideoPlayer/DVDClock.h b/xbmc/cores/VideoPlayer/DVDClock.h
 --- a/xbmc/cores/VideoPlayer/DVDClock.h
 +++ b/xbmc/cores/VideoPlayer/DVDClock.h
+@@ -0,6 +0,7 @@
+ 
+ #pragma once
+ 
++#include "VsyncPhase.h"
+ #include "threads/CriticalSection.h"
+ 
+ #include <memory>
 @@ -0,7 +0,9 @@
    double GetClock(bool interpolated = true);
    double GetClock(double& absolute, bool interpolated = true);
@@ -401,6 +467,22 @@ diff --git a/xbmc/cores/VideoPlayer/DVDClock.h b/xbmc/cores/VideoPlayer/DVDClock
    void Discontinuity(double clock, double absolute);
    void Discontinuity(double clock = 0LL)
    {
+@@ -0,6 +0,7 @@
+   bool GetClockInfo(int& MissedVblanks, double& ClockSpeed, double& RefreshRate) const;
+   void SetVsyncAdjust(double adjustment);
+   double GetVsyncAdjust();
++  CVsyncPhase& GetVsyncPhase() { return m_vsyncPhase; }
+ 
+   void Pause(bool pause);
+   bool IsPaused() const;
+@@ -0,4 +0,7 @@
+ 
+   double m_maxspeedadjust;
+   CCriticalSection m_speedsection;
++
++  friend class CVsyncPhase;
++  CVsyncPhase m_vsyncPhase{*this};
+ };
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp b/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp
 --- a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp
@@ -408,15 +490,174 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp b/xbmc/cores/VideoPlaye
    {
      double syncerror = m_audioSink.GetSyncError();
      // a late start the engine left to the clock is applied at any size
--    const bool startSyncError{m_audioSink.TakeStartSyncError()};
-+    bool exactStart{false};
-+    const bool startSyncError{m_audioSink.TakeStartSyncError(exactStart)};
+-    const bool handedOver{m_audioSink.TakeHandedOverSyncError()};
++    bool exactHandover{false};
++    const bool handedOver{m_audioSink.TakeHandedOverSyncError(exactHandover)};
  
-     if (startSyncError || std::abs(syncerror) > DVD_MSEC_TO_TIME(m_disconAdjustTimeMs))
+     if (handedOver || std::abs(syncerror) > DVD_MSEC_TO_TIME(m_disconAdjustTimeMs))
      {
 -      double correction = m_pClock->ErrorAdjust(syncerror, "CVideoPlayerAudio::OutputPacket");
 +      double correction = m_pClock->ErrorAdjust(syncerror, "CVideoPlayerAudio::OutputPacket",
-+                                                exactStart, startSyncError);
++                                                exactHandover, handedOver);
        if (correction != 0)
        {
          m_audioSink.SetSyncErrorCorrection(-correction);
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+@@ -0,6 +0,7 @@
+   m_errCount = 0;
+   m_syncOffset = 0;
+   m_enabled = false;
++  m_phasePeriod = 0;
+ }
+ 
+ CRenderManager::CRenderManager(CDVDClock &clock, IRenderMsg *player) :
+@@ -0,6 +0,7 @@
+         // Clear stale vsync/late-frame state from the old framerate; CheckEnableClockSync() will recalibrate on the next FrameMove on the main thread.
+         m_clockSync.Reset();
+         m_dvdClock.SetVsyncAdjust(0);
++        m_dvdClock.GetVsyncPhase().SetPhasePeriod(0);
+         m_lateframes = -1;
+       }
+       return true;
+@@ -0,6 +0,7 @@
+     m_stateEvent.Reset();
+     m_clockSync.Reset();
+     m_dvdClock.SetVsyncAdjust(0);
++    m_dvdClock.GetVsyncPhase().SetPhasePeriod(0);
+     m_pConfigPicture = std::make_unique<VideoPicture>();
+     m_pConfigPicture->CopyRef(picture);
+ 
+@@ -0,6 +0,7 @@
+     m_renderDebug = false;
+     m_clockSync.Reset();
+     m_dvdClock.SetVsyncAdjust(0);
++    m_dvdClock.GetVsyncPhase().SetPhasePeriod(0);
+     m_overlays.Reset();
+     OVERLAY::MarkDirty();
+     m_overlays.SetStereoMode(m_picture.stereoMode);
+@@ -0,6 +0,8 @@
+   DeleteRenderer();
+ 
+   m_renderState = STATE_UNCONFIGURED;
++  m_clockSync.Reset();
++  m_dvdClock.GetVsyncPhase().SetPhasePeriod(0);
+   m_picture.Reset();
+   m_bRenderGUI = false;
+   CServiceBroker::GetWinSystem()->GetGfxContext().SetHDRType(m_picture.hdrType);
+@@ -0,8 +0,11 @@
+ 
+ void CRenderManager::CheckEnableClockSync()
+ {
++  std::unique_lock lock(m_statelock);
++
+   // refresh rate can be a multiple of video fps
+   double diff = 1.0;
++  const double displayFps = m_displayFps;
+ 
+   if (m_fps != 0)
+   {
+@@ -0,7 +0,7 @@
+       fps *= clockspeed;
+     }
+ 
+-    diff = static_cast<double>(CServiceBroker::GetWinSystem()->GetGfxContext().GetFPS()) / fps;
++    diff = displayFps / fps;
+     if (diff < 1.0)
+       diff = 1.0 / diff;
+ 
+@@ -0,10 +0,17 @@
+ 
+   if (diff < 0.0005)
+   {
++    const double phasePeriod = DVD_TIME_BASE / displayFps;
++    // the clock keeps the phase period from a change to the next one or a reset
++    if (!m_clockSync.m_enabled || phasePeriod != m_clockSync.m_phasePeriod)
++      m_dvdClock.GetVsyncPhase().SetPhasePeriod(m_presenting ? phasePeriod : 0);
+     m_clockSync.m_enabled = true;
++    m_clockSync.m_phasePeriod = phasePeriod;
+   }
+   else
+   {
++    if (m_clockSync.m_enabled)
++      m_dvdClock.GetVsyncPhase().SetPhasePeriod(0);
+     m_clockSync.m_enabled = false;
+     m_dvdClock.SetVsyncAdjust(0);
+   }
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+@@ -0,6 +0,7 @@
+     int m_errCount;
+     double m_syncOffset;
+     bool m_enabled;
++    double m_phasePeriod;
+   };
+   CClockSync m_clockSync;
+ 
+diff --git a/xbmc/cores/VideoPlayer/VsyncPhase.cpp b/xbmc/cores/VideoPlayer/VsyncPhase.cpp
+new file mode 100644
+--- /dev/null
++++ b/xbmc/cores/VideoPlayer/VsyncPhase.cpp
+@@ -0,0 +0,26 @@
++/*
++ *  Copyright (C) 2026 Team CoreELEC
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ *  See LICENSES/README.md for more information.
++ */
++
++#include "VsyncPhase.h"
++
++#include "DVDClock.h"
++
++#include <mutex>
++
++void CVsyncPhase::SetPhasePeriod(double period)
++{
++  std::unique_lock lock(m_clock.m_critSection);
++
++  m_phasePeriod = period;
++}
++
++double CVsyncPhase::GetPhasePeriod()
++{
++  std::unique_lock lock(m_clock.m_critSection);
++
++  return m_clock.m_speedAdjust != 0 ? 0.0 : m_phasePeriod;
++}
+diff --git a/xbmc/cores/VideoPlayer/VsyncPhase.h b/xbmc/cores/VideoPlayer/VsyncPhase.h
+new file mode 100644
+--- /dev/null
++++ b/xbmc/cores/VideoPlayer/VsyncPhase.h
+@@ -0,0 +0,29 @@
++/*
++ *  Copyright (C) 2026 Team CoreELEC
++ *
++ *  SPDX-License-Identifier: GPL-2.0-or-later
++ *  See LICENSES/README.md for more information.
++ */
++
++#pragma once
++
++class CDVDClock;
++
++// The clock sync phase of the vsync presenter. Every method runs under the clock's lock.
++class CVsyncPhase
++{
++public:
++  explicit CVsyncPhase(CDVDClock& clock) : m_clock(clock) {}
++  CVsyncPhase(const CVsyncPhase&) = delete;
++  CVsyncPhase& operator=(const CVsyncPhase&) = delete;
++
++  //! The display vsync period the clock sync holds the clock to, 0 when off or without the
++  //! vsync presenter
++  void SetPhasePeriod(double period);
++  //! The phase period, 0 while the speed is adjusted
++  double GetPhasePeriod();
++
++private:
++  CDVDClock& m_clock;
++  double m_phasePeriod{0.0};
++};

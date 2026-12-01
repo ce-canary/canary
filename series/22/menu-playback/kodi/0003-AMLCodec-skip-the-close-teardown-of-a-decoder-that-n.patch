@@ -40,9 +40,9 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/Vide
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
 @@ -0,6 +0,7 @@
+   DllLibAmCodec   *m_dll;
    std::atomic<bool> m_opened;
    bool             m_drain = false;
-   std::atomic<double> m_presentHold{0.0};
 +  bool             m_setUp{false};
    am_private_t    *am_private;
    CDVDStreamInfo   m_hints;

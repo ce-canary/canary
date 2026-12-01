@@ -17,9 +17,9 @@ picture late, and later still on a still menu.
  xbmc/cores/VideoPlayer/VideoPlayer.h          |   3 +
  .../VideoRenderers/OverlayRenderer.cpp        | 105 ++++++++++++++++++
  .../VideoRenderers/OverlayRenderer.h          |  15 +++
- .../VideoRenderers/RenderManager.cpp          |  13 +++
+ .../VideoRenderers/RenderManager.cpp          |  11 ++
  .../VideoRenderers/RenderManager.h            |   5 +
- 9 files changed, 217 insertions(+), 2 deletions(-)
+ 9 files changed, 215 insertions(+), 2 deletions(-)
  create mode 100644 xbmc/cores/VideoPlayer/DVDSubtitles/DVDMenuPlane.cpp
  create mode 100644 xbmc/cores/VideoPlayer/DVDSubtitles/DVDMenuPlane.h
 
@@ -402,19 +402,16 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/OverlayRenderer.h b/xbmc/core
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
-@@ -0,7 +0,12 @@
-     std::unique_lock lock(m_statelock);
- 
+@@ -0,6 +0,9 @@
      if (m_renderState == STATE_UNCONFIGURED)
-+    {
+     {
+       UpdateDisplayPeriod(m_displayFps);
 +      lock.unlock();
 +      // a Blu-ray menu page shows before the first video configures the renderer
 +      m_overlays.PrepareMenu();
        return;
-+    }
+     }
      else if (m_renderState == STATE_CONFIGURING)
-     {
-       lock.unlock();
 @@ -0,6 +0,8 @@
      m_bRenderGUI = true;
    }

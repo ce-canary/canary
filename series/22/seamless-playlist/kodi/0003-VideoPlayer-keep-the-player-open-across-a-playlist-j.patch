@@ -9,9 +9,9 @@ last picture of one item to the first picture of the next. An open on
 a running player already changes the item without a player exit.
 ---
  .../ApplicationMessageHandling.cpp            |  10 +-
- xbmc/cores/VideoPlayer/VideoPlayer.cpp        | 157 ++++++++++++++++--
- xbmc/cores/VideoPlayer/VideoPlayer.h          |   8 +
- 3 files changed, 156 insertions(+), 19 deletions(-)
+ xbmc/cores/VideoPlayer/VideoPlayer.cpp        | 198 +++++++++++++-----
+ xbmc/cores/VideoPlayer/VideoPlayer.h          |  12 ++
+ 3 files changed, 167 insertions(+), 53 deletions(-)
 
 diff --git a/xbmc/application/ApplicationMessageHandling.cpp b/xbmc/application/ApplicationMessageHandling.cpp
 --- a/xbmc/application/ApplicationMessageHandling.cpp
@@ -52,7 +52,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
  #include "video/VideoInfoTag.h"
  #include "windowing/GraphicContext.h"
  #include "windowing/WinSystem.h"
-@@ -0,11 +0,29 @@
+@@ -0,11 +0,21 @@
  {
    CLog::Log(LOGINFO, "VideoPlayer::OpenFile: {}", CURL::GetRedacted(file.GetPath()));
  
@@ -60,15 +60,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +  if (m_parked && (file.IsDiscImage() || VIDEO::IsDVDFile(file)))
 +  {
 +    m_bAbortRequest = true;
-+    if (auto system = CServiceBroker::GetWinSystem(); system != nullptr)
-+    {
-+      CSingleExit exitlock(system->GetGfxContext());
-+      StopThread();
-+    }
-+    else
-+    {
-+      StopThread();
-+    }
++    StopPlayerThread();
 +  }
 +
    if (IsRunning())
@@ -90,6 +82,43 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
    m_renderManager.PreInit();
  
    Create();
+@@ -0,6 +0,19 @@
+   CThread::StopThread(bWait);
+ }
+ 
++void CVideoPlayer::StopPlayerThread()
++{
++  if (auto system = CServiceBroker::GetWinSystem(); system != nullptr)
++  {
++    CSingleExit exitlock(system->GetGfxContext());
++    StopThread();
++  }
++  else
++  {
++    StopThread();
++  }
++}
++
+ bool CVideoPlayer::CloseFile(bool reopen)
+ {
+   CLog::Log(LOGINFO, "CVideoPlayer::CloseFile()");
+@@ -0,15 +0,7 @@
+   // wait for the main thread to finish up
+   // since this main thread cleans up all other resources and threads
+   // we are done after the StopThread call
+-  if (auto system = CServiceBroker::GetWinSystem(); system != nullptr)
+-  {
+-    CSingleExit exitlock(system->GetGfxContext());
+-    StopThread();
+-  }
+-  else
+-  {
+-    StopThread();
+-  }
++  StopPlayerThread();
+ 
+   m_Edl.Clear();
+   CServiceBroker::GetDataCacheCore().Reset();
 @@ -0,12 +0,13 @@
  
  bool CVideoPlayer::IsPlaying() const
@@ -105,7 +134,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
    m_CurrentVideo.Clear();
    m_CurrentAudio.Clear();
    m_CurrentSubtitle.Clear();
-@@ -0,7 +0,81 @@
+@@ -0,7 +0,67 @@
        if (!m_pInputStream->IsEOF())
          CLog::Log(LOGINFO, "{} - eof reading from demuxer", __FUNCTION__);
  
@@ -139,23 +168,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +
 +      m_endReported = true;
 +
-+      IPlayerCallback* cb = &m_callback;
 +      CFileItem fileItem(m_item);
 +      UpdateFileItemStreamDetails(fileItem, UpdateStreamDetails::UPDATE_IF_FLAGGED);
-+      CVideoSettings vs = m_processInfo->GetVideoSettings();
-+      m_outboundEvents->Submit([=]() { cb->StoreVideoSettings(fileItem, vs); });
-+
-+      CBookmark bookmark;
-+      bookmark.totalTimeInSeconds = 0;
-+      bookmark.timeInSeconds = 0;
-+      if (m_State.startTime == 0)
-+      {
-+        bookmark.totalTimeInSeconds = m_State.timeMax / 1000;
-+        bookmark.timeInSeconds = m_State.time / 1000;
-+      }
-+      bookmark.player = m_name;
-+      bookmark.playerState = GetPlayerState();
-+      m_outboundEvents->Submit([=]() { cb->OnPlayerCloseFile(fileItem, bookmark); });
++      ReportItemClose(fileItem);
 +
 +      m_pDemuxer.reset();
 +      m_pSubtitleDemuxer.reset();
@@ -165,7 +180,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +        throw std::runtime_error("m_pInputStream reference count is greater than 1");
 +      m_pInputStream.reset();
 +
-+      m_outboundEvents->Submit([=]() { cb->OnPlayBackEnded(); });
++      m_outboundEvents->Submit([this]() { m_callback.OnPlayBackEnded(); });
 +
 +      // only an open acts on a parked player, as a stopped one ignores the rest
 +      while (!m_bAbortRequest)
@@ -188,6 +203,32 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
      }
  
      // Drop the packets the demuxer replays after a subtitle stream change
+@@ -0,6 +0,25 @@
+     player->SendMessage(std::move(pMsg), 0);
+ }
+ 
++void CVideoPlayer::ReportItemClose(const CFileItem& fileItem)
++{
++  IPlayerCallback* cb = &m_callback;
++  CVideoSettings vs = m_processInfo->GetVideoSettings();
++  m_outboundEvents->Submit([=]() { cb->StoreVideoSettings(fileItem, vs); });
++
++  CBookmark bookmark;
++  bookmark.totalTimeInSeconds = 0;
++  bookmark.timeInSeconds = 0;
++  if (m_State.startTime == 0)
++  {
++    bookmark.totalTimeInSeconds = m_State.timeMax / 1000;
++    bookmark.timeInSeconds = m_State.time / 1000;
++  }
++  bookmark.player = m_name;
++  bookmark.playerState = GetPlayerState();
++  m_outboundEvents->Submit([=]() { cb->OnPlayerCloseFile(fileItem, bookmark); });
++}
++
+ void CVideoPlayer::OnExit()
+ {
+   CLog::Log(LOGINFO, "CVideoPlayer::OnExit()");
 @@ -0,8 +0,11 @@
    // If we decide nothing was played then the state is cleared
    // For other input streams no action is taken (as NONE is returned by the default virtual function)
@@ -201,27 +242,30 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
    switch (updateState)
    {
      using enum CDVDInputStream::UpdateState;
-@@ -0,9 +0,8 @@
+@@ -0,24 +0,8 @@
+   CServiceBroker::GetWinSystem()->UnregisterRenderLoop(this);
  
    IPlayerCallback *cb = &m_callback;
-   CVideoSettings vs = m_processInfo->GetVideoSettings();
+-  CVideoSettings vs = m_processInfo->GetVideoSettings();
 -  m_outboundEvents->Submit([=]() {
 -    cb->StoreVideoSettings(fileItem, vs);
 -  });
-+  if (!m_endReported)
-+    m_outboundEvents->Submit([=]() { cb->StoreVideoSettings(fileItem, vs); });
- 
-   CBookmark bookmark;
-   bookmark.totalTimeInSeconds = 0;
-@@ -0,9 +0,8 @@
-   }
-   bookmark.player = m_name;
-   bookmark.playerState = GetPlayerState();
+-
+-  CBookmark bookmark;
+-  bookmark.totalTimeInSeconds = 0;
+-  bookmark.timeInSeconds = 0;
+-  if (m_State.startTime == 0)
+-  {
+-    bookmark.totalTimeInSeconds = m_State.timeMax / 1000;
+-    bookmark.timeInSeconds = m_State.time / 1000;
+-  }
+-  bookmark.player = m_name;
+-  bookmark.playerState = GetPlayerState();
 -  m_outboundEvents->Submit([=]() {
 -    cb->OnPlayerCloseFile(fileItem, bookmark);
 -  });
 +  if (!m_endReported)
-+    m_outboundEvents->Submit([=]() { cb->OnPlayerCloseFile(fileItem, bookmark); });
++    ReportItemClose(fileItem);
  
    // destroy objects
    m_renderManager.Flush(false, false);
@@ -235,33 +279,35 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
    bool error = m_error;
    bool close = m_bCloseRequest;
    m_outboundEvents->Submit([=]() {
-@@ -0,13 +0,14 @@
+@@ -0,27 +0,12 @@
      {
        CDVDMsgOpenFile& msg(*std::static_pointer_cast<CDVDMsgOpenFile>(pMsg));
  
+-      IPlayerCallback *cb = &m_callback;
 +      // a parked player reported its item, and keeps its picture until the next video opens
 +      const bool joined = m_endReported;
-       IPlayerCallback *cb = &m_callback;
        CFileItem fileItem(m_item);
        UpdateFileItemStreamDetails(fileItem, UpdateStreamDetails::UPDATE_IF_FLAGGED);
-       CVideoSettings vs = m_processInfo->GetVideoSettings();
+-      CVideoSettings vs = m_processInfo->GetVideoSettings();
 -      m_outboundEvents->Submit([=]() {
 -        cb->StoreVideoSettings(fileItem, vs);
 -      });
-+      if (!joined)
-+        m_outboundEvents->Submit([=]() { cb->StoreVideoSettings(fileItem, vs); });
- 
-       CBookmark bookmark;
-       bookmark.totalTimeInSeconds = 0;
-@@ -0,9 +0,8 @@
-       }
-       bookmark.player = m_name;
-       bookmark.playerState = GetPlayerState();
+-
+-      CBookmark bookmark;
+-      bookmark.totalTimeInSeconds = 0;
+-      bookmark.timeInSeconds = 0;
+-      if (m_State.startTime == 0)
+-      {
+-        bookmark.totalTimeInSeconds = m_State.timeMax / 1000;
+-        bookmark.timeInSeconds = m_State.time / 1000;
+-      }
+-      bookmark.player = m_name;
+-      bookmark.playerState = GetPlayerState();
 -      m_outboundEvents->Submit([=]() {
 -        cb->OnPlayerCloseFile(fileItem, bookmark);
 -      });
 +      if (!joined)
-+        m_outboundEvents->Submit([=]() { cb->OnPlayerCloseFile(fileItem, bookmark); });
++        ReportItemClose(fileItem);
  
        m_item = msg.GetItem();
        // resolved here, as for a fresh start, so the caller does not wait for a lookup
@@ -317,6 +363,17 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.h b/xbmc/cores/VideoPlayer/VideoPlayer.h
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.h
 +++ b/xbmc/cores/VideoPlayer/VideoPlayer.h
+@@ -0,6 +0,10 @@
+   void OnExit() override;
+   void Process() override;
+   void StopThread(bool bWait = true) override;
++  // stops the player thread with the gfx context released, as the thread may wait for it
++  void StopPlayerThread();
++  // reports the close of `fileItem`, the playing item, with its settings and bookmark
++  void ReportItemClose(const CFileItem& fileItem);
+   void VideoParamsChange() override;
+   void GetDebugInfo(std::string &audio, std::string &video, std::string &general) override;
+   void UpdateClockSync(bool enabled) override;
 @@ -0,6 +0,14 @@
    bool m_videoDrained{false};
    bool m_playersFlushed{false};

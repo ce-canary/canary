@@ -10,13 +10,22 @@ over 10 %. At a Blu-ray clip join the decoder had its first picture
 35-90 ms after the first write, then waited 270-700 ms more for the
 buffer.
 ---
- .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  | 47 ++++++++++---------
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  | 49 ++++++++++---------
  .../VideoPlayer/DVDCodecs/Video/AMLCodec.h    |  2 +
- 2 files changed, 27 insertions(+), 22 deletions(-)
+ 2 files changed, 29 insertions(+), 22 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+@@ -0,6 +0,8 @@
+ constexpr int HEVC_PADDING_SIZE = 1024 * 16;
+ // vdec_status.status bit of the kernel's amstream.h, the amcodec copy lacks it
+ constexpr unsigned int VDEC_STAT_EOS = 0x100;
++// pre_decode_buf_level default of the h265 stream decoder (vh265.c)
++constexpr uint32_t H265_PRE_DECODE_LEVEL = 0x1000;
+ 
+ #define P_PRE           (0x02000000)
+ #define F_PRE           (0x03000000)
 @@ -0,20 +0,12 @@
  
    if (!m_buffer_level_ready)
@@ -56,7 +65,7 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
 -    m_minimum_buffer_level = (streambuffer ? m_minimum_buffer_level : 0.0f);
 +    m_minimum_buffer_level = 0.0f;
 +    if (m_streamStartGate)
-+      SetStreamStartLevel(0x1000);
++      SetStreamStartLevel(H265_PRE_DECODE_LEVEL);
  
      m_tp_last_frame = std::chrono::system_clock::now();
  
@@ -66,7 +75,7 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
    // after a drain that handed out nothing prebuffers again
 +  if (drain && m_streamStartGate)
 +  {
-+    SetStreamStartLevel(0x1000);
++    SetStreamStartLevel(H265_PRE_DECODE_LEVEL);
 +    m_drainPrebuffer = true;
 +  }
 +
@@ -90,13 +99,13 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
    m_drain = drain;
  }
  
-+// `level` bytes of input the h265 stream decoder waits for before it runs; 0x1000 is its default
++// `level` bytes of input the h265 stream decoder waits for before it runs
 +void CAMLCodec::SetStreamStartLevel(uint32_t level)
 +{
 +  CSysfsPath pre_decode_buf_level{"/sys/module/amvdec_h265/parameters/pre_decode_buf_level"};
 +  if (pre_decode_buf_level.Exists())
 +    pre_decode_buf_level.Set(level);
-+  m_streamStartGate = level != 0x1000;
++  m_streamStartGate = level != H265_PRE_DECODE_LEVEL;
 +}
 +
  void CAMLCodec::SetSpeed(int speed)

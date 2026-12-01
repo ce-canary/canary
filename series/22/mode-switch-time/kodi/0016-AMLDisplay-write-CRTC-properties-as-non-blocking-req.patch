@@ -5,9 +5,9 @@ Subject: [PATCH] AMLDisplay: write CRTC properties as non-blocking requests
 
 Each Dolby Vision property was written as its own blocking commit. The
 kernel applies the value when it parses the ioctl, but the commit
-still waits for a vblank. The five to six writes at a DV open block
-the player for 217 to 290 ms before the decoder starts, and the close
-writes cost about as much again.
+still waits for a vblank. The five to six writes at a DV open, among
+them enable_hdr10plus 1 and then 0, block the player for 217 to 290 ms
+before the decoder starts. The close writes cost about as much again.
 ---
  .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  |  63 +++----
  .../VideoPlayer/DVDCodecs/Video/AMLCodec.h    |   5 +-
@@ -115,8 +115,8 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
    }
 +  AmlDisplay->SetCrtcProperties(outputWrites);
  
-   // the deinterlacer outputs a field once the next one is queued
-   m_presentHold = hints.interlaced ? am_private->video_rate * 1000.0 / UNIT_FREQ / 2 : 0.0;
+   // DEC_CONTROL_FLAG_DISABLE_FAST_POC
+   CSysfsPath("/sys/module/amvdec_h264/parameters/dec_control", 4);
 @@ -0,7 +0,7 @@
    }
    else if (hold != Hold::PICTURE)

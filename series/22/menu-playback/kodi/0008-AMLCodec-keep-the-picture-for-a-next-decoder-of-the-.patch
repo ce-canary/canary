@@ -452,7 +452,7 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/Vide
      OUTPUT_HDR,
    };
 @@ -0,6 +0,7 @@
-   std::atomic<double> m_presentHold{0.0};
+   bool             m_drain = false;
    bool             m_setUp{false};
    uint64_t         m_holdGen{0};
 +  std::atomic<bool> m_keptPicture{false};
@@ -493,8 +493,8 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
 +          if (res != CServiceBroker::GetWinSystem()->GetGfxContext().GetVideoResolution())
 +            aml_drop_kept_picture(true);
            CServiceBroker::GetWinSystem()->GetGfxContext().SetVideoResolution(res, false);
+           UpdateDisplayFps();
            UpdateLatencyTweak();
-           if (m_pRenderer)
 diff --git a/xbmc/utils/AMLUtils.cpp b/xbmc/utils/AMLUtils.cpp
 --- a/xbmc/utils/AMLUtils.cpp
 +++ b/xbmc/utils/AMLUtils.cpp

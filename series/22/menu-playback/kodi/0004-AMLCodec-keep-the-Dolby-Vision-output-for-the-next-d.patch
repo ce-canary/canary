@@ -452,8 +452,8 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/Vide
    void          SetVfmMap(const std::string &name, const std::string &map);
    int           DequeueBuffer();
 @@ -0,8 +0,11 @@
+   std::atomic<bool> m_opened;
    bool             m_drain = false;
-   std::atomic<double> m_presentHold{0.0};
    bool             m_setUp{false};
 +  uint64_t         m_holdGen{0};
 +  OutputModule     m_outputModule{OutputModule::NONE};

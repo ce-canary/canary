@@ -8,15 +8,15 @@ converted for any sink. A display reset at playback start dropped the
 opening audio the player had already counted. The start sync then padded
 about 0.3 s of silence in its place.
 ---
- .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 34 ++++++++++++++-----
- .../Engines/ActiveAE/ActiveAEStream.cpp       | 25 ++++++++++++++
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 28 +++++++++++++++----
+ .../Engines/ActiveAE/ActiveAEStream.cpp       | 25 +++++++++++++++++
  .../Engines/ActiveAE/ActiveAEStream.h         |  2 ++
- 3 files changed, 53 insertions(+), 8 deletions(-)
+ 3 files changed, 50 insertions(+), 5 deletions(-)
 
 diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
 --- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
 +++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
-@@ -0,17 +0,33 @@
+@@ -0,14 +0,30 @@
          (*it)->InitRemapper();
        }
        double resampleRatio = 1.0;
@@ -28,9 +28,6 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/A
 -        m_discardBufferPools.push_back((*it)->m_processingBuffers->GetResampleBuffers());
 -        m_discardBufferPools.push_back((*it)->m_processingBuffers->GetAtempoBuffers());
 -        (*it)->m_processingBuffers.reset();
--        // a start cut was measured against the flushed buffers
--        if ((*it)->m_pClock && !(*it)->m_freed)
--          (*it)->m_pClock->TakeStartCut();
 +        CActiveAEStreamBuffers* buffers = (*it)->m_processingBuffers.get();
 +        float kept = buffers->GetDelay();
 +        float dropped = 0.0f;
@@ -48,9 +45,6 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/A
 +          m_discardBufferPools.push_back(buffers->GetResampleBuffers());
 +          m_discardBufferPools.push_back(buffers->GetAtempoBuffers());
 +          (*it)->m_processingBuffers.reset();
-+          // a start cut was measured against the flushed buffers
-+          if (dropped > 0.0f && (*it)->m_pClock && !(*it)->m_freed)
-+            (*it)->m_pClock->TakeStartCut();
 +        }
          (*it)->m_syncState = CAESyncInfo::AESyncState::SYNC_START;
 +        CLog::Log(LOGDEBUG, LOGAUDIO, "ActiveAE::Configure - reopen kept {:.3f}ms dropped {:.3f}ms",

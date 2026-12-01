@@ -8,11 +8,11 @@ user mappings applied. An SDR extra between Dolby Vision or HDR10 clips
 switched the TV to SDR and back. A disc's main title gave no range to
 keep.
 ---
- .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  |  8 +-
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  |  8 ++-
  xbmc/utils/AMLCapture.cpp                     |  7 +-
- xbmc/utils/AMLUtils.cpp                       | 74 +++++++++++++++----
- xbmc/utils/AMLUtils.h                         |  4 +
- 4 files changed, 74 insertions(+), 19 deletions(-)
+ xbmc/utils/AMLUtils.cpp                       | 68 +++++++++++++++----
+ xbmc/utils/AMLUtils.h                         |  4 ++
+ 4 files changed, 69 insertions(+), 18 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
@@ -62,21 +62,22 @@ diff --git a/xbmc/utils/AMLUtils.cpp b/xbmc/utils/AMLUtils.cpp
  #include "cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h"
  #include "utils/RegExp.h"
  #include "settings/Settings.h"
-@@ -0,7 +0,9 @@
-   return ((!!user_convert_to_sdr) == 1);
- }
+@@ -0,6 +0,9 @@
  
--bool aml_convert_to_hdr(StreamHdrType hdrType)
-+namespace
-+{
-+bool UserMapsToHdr(StreamHdrType hdrType)
+ bool aml_convert_to_hdr(StreamHdrType hdrType)
  {
++  if (const auto target = aml_disc_output_hdr_type())
++    return hdrType == StreamHdrType::HDR_TYPE_NONE && *target == StreamHdrType::HDR_TYPE_HDR10;
++
    const auto settings = CServiceBroker::GetSettingsComponent()->GetSettings();
    bool user_convert_to_hdr = false;
-@@ -0,6 +0,57 @@
+ 
+@@ -0,6 +0,52 @@
    return ((convert_to_hdr && !!user_convert_to_hdr) == 1);
  }
  
++namespace
++{
 +bool UserMapsToDv(StreamHdrType hdrType)
 +{
 +  const auto settings = CServiceBroker::GetSettingsComponent()->GetSettings();
@@ -119,13 +120,6 @@ diff --git a/xbmc/utils/AMLUtils.cpp b/xbmc/utils/AMLUtils.cpp
 +      !aml_convert_to_sdr_by_vs_engine(hdrType))
 +    return hdrType;
 +  return std::nullopt;
-+}
-+
-+bool aml_convert_to_hdr(StreamHdrType hdrType)
-+{
-+  if (const auto target = aml_disc_output_hdr_type())
-+    return hdrType == StreamHdrType::HDR_TYPE_NONE && *target == StreamHdrType::HDR_TYPE_HDR10;
-+  return UserMapsToHdr(hdrType);
 +}
 +
  bool aml_convert_to_sdr_by_vs_engine(StreamHdrType hdrType)
