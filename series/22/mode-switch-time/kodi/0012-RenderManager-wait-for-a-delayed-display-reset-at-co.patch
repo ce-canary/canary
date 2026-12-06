@@ -10,10 +10,10 @@ against the configure timeout and could drop the picture.
 ---
  .../cores/VideoPlayer/VideoRenderers/RenderManager.cpp |  8 +++++---
  xbmc/utils/AMLUtils.cpp                                | 10 ++++++++++
- xbmc/utils/AMLUtils.h                                  |  5 +++++
+ xbmc/utils/AMLUtils.h                                  |  3 +++
  xbmc/windowing/amlogic/WinSystemAmlogic.h              |  6 +++++-
  xbmc/windowing/amlogic/WinSystemAmlogicGLESContext.cpp |  4 +++-
- 5 files changed, 28 insertions(+), 5 deletions(-)
+ 5 files changed, 26 insertions(+), 5 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
@@ -72,15 +72,6 @@ diff --git a/xbmc/utils/AMLUtils.cpp b/xbmc/utils/AMLUtils.cpp
 diff --git a/xbmc/utils/AMLUtils.h b/xbmc/utils/AMLUtils.h
 --- a/xbmc/utils/AMLUtils.h
 +++ b/xbmc/utils/AMLUtils.h
-@@ -0,6 +0,8 @@
- 
- #include "utils/StreamDetails.h"
- 
-+#include <chrono>
-+
- extern "C"
- {
- #include <libavutil/pixfmt.h>
 @@ -0,6 +0,9 @@
  };
  AMLVideoOutput aml_video_output(const CDVDStreamInfo& source);

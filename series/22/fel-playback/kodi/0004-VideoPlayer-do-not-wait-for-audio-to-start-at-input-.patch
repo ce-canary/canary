@@ -57,7 +57,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
      const bool syncAudio = m_CurrentAudio.syncState == IDVDStreamPlayer::SYNC_WAITSYNC &&
                             (m_CurrentAudio.avsync == CCurrentStream::AV_SYNC_CONT ||
 @@ -0,6 +0,7 @@
-   m_syncStartPtsWait.reset();
+   m_startHeldForLead = false;
    m_seekStart = false;
    m_navTail = false;
 +  m_inputEnded = false;

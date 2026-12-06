@@ -17,7 +17,7 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/x
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
 @@ -0,6 +0,9 @@
-      m_frameMeta, m_sdrWhite, m_sdrGamma);;
+      m_sdrGamma);;
    }
  
 +  if (retVal != VC_PICTURE)

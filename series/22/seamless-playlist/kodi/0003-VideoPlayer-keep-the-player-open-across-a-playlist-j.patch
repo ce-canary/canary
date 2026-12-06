@@ -119,7 +119,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
  
    m_Edl.Clear();
    CServiceBroker::GetDataCacheCore().Reset();
-@@ -0,12 +0,13 @@
+@@ -0,13 +0,14 @@
  
  bool CVideoPlayer::IsPlaying() const
  {
@@ -130,6 +130,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
  void CVideoPlayer::OnStartup()
  {
    m_syncStartPtsWait.reset();
+   m_startHeldForLead = false;
 +  m_endReported = false;
    m_CurrentVideo.Clear();
    m_CurrentAudio.Clear();

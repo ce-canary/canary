@@ -360,11 +360,11 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
  {
    CheckStreamChanges(m_CurrentSubtitle, pStream);
 @@ -0,20 +0,28 @@
-   return m_CurrentVideo.id >= 0 ? m_renderManager.GetOnScreenClock().clock : m_clock.GetClock();
+                                 : m_clock.GetClockWithVsyncAdjust();
  }
  
-+// the pts of the picture on screen, the clock while no picture is presented; none until the
-+// clock is known
++// the pts of the picture on screen, the vsync-adjusted clock while no picture is presented;
++// none until the clock is known
 +double CVideoPlayer::GetPresentedPts()
 +{
 +  if (!IsDiscClockKnown())
@@ -373,7 +373,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +  double presented = DVD_NOPTS_VALUE;
 +  if (m_CurrentVideo.id >= 0)
 +    presented = m_renderManager.GetPresentedPts();
-+  return presented != DVD_NOPTS_VALUE ? presented : m_clock.GetClock();
++  return presented != DVD_NOPTS_VALUE ? presented : m_clock.GetClockWithVsyncAdjust();
 +}
 +
  double CVideoPlayer::GetBlurayPresentedTime()

@@ -15,16 +15,16 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/A
 --- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
 +++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
 @@ -0,6 +0,7 @@
-             ReleaseHold();
            return;
          case CActiveAEControlProtocol::DISPLAYRESET:
+           m_displayLost = false;
 +          msg->Reply(CActiveAEControlProtocol::ACC);
            return;
          case CActiveAEControlProtocol::APPFOCUSED:
            m_sink.m_controlPort.SendOutMessage(CSinkControlProtocol::APPFOCUSED, msg->data, sizeof(bool));
 @@ -0,7 +0,10 @@
-         {
          case CActiveAEControlProtocol::DISPLAYRESET:
+           m_displayLost = false;
            if (m_extSuspended)
 +          {
 +            msg->Reply(CActiveAEControlProtocol::ACC);

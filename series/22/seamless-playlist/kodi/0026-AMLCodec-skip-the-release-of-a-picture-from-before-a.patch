@@ -11,9 +11,9 @@ empties, and the renderer counts the picture as shown.
  .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp     | 16 ++++++++++++----
  .../cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h |  6 +++++-
  .../DVDCodecs/Video/DVDVideoCodecAmlogic.cpp     |  6 ++++--
- .../DVDCodecs/Video/DVDVideoCodecAmlogic.h       |  5 ++++-
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.h       |  6 ++++--
  .../VideoRenderers/HwDecRender/RendererAML.cpp   |  9 +++++----
- 5 files changed, 30 insertions(+), 12 deletions(-)
+ 5 files changed, 30 insertions(+), 13 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
@@ -69,9 +69,9 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/Vide
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
 @@ -0,11 +0,12 @@
-   void          SetVideoRate(int videoRate);
    uint64_t      GetOMXPts() const { return m_cur_pts; }
    uint32_t      GetBufferIndex() const { return m_bufferIndex; };
+   bool          IsProgressive() const { return m_progressive; }
 +  uint32_t      GetResetEpoch() const { return m_resetEpoch; }
    float         GetBufferLevel(int new_chunk, int &data_len, int &free_len, int &size);
    static float  OMXPtsToSeconds(int omxpts);
@@ -106,39 +106,41 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/x
    }
    m_freeBuffers.push_back(id);
 @@ -0,7 +0,8 @@
-     m_metadataSequencer.Consume(pVideoPicture->pts, m_frameMeta);
      pVideoPicture->videoBuffer = m_videoBufferPool->Get();
      static_cast<CAMLVideoBuffer*>(pVideoPicture->videoBuffer)->Set(this, m_Codec,
--     m_Codec->GetOMXPts(), m_Codec->GetAmlDuration(), m_Codec->GetBufferIndex(), m_metadataToken,
-+     m_Codec->GetOMXPts(), m_Codec->GetAmlDuration(), m_Codec->GetBufferIndex(),
-+     m_Codec->GetResetEpoch(), m_metadataToken,
-      m_frameMeta, m_sdrWhite, m_sdrGamma);;
+      m_Codec->GetOMXPts(), m_Codec->GetAmlDuration(), m_Codec->GetBufferIndex(),
+-     m_Codec->IsProgressive(), m_metadataToken, m_frameMeta, m_sdrWhite, m_sdrGamma);;
++     m_Codec->IsProgressive(), m_Codec->GetResetEpoch(), m_metadataToken, m_frameMeta, m_sdrWhite,
++     m_sdrGamma);;
    }
  
+   // check for mpeg2 aspect ratio changes
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
-@@ -0,13 +0,15 @@
+@@ -0,8 +0,8 @@
  public:
    CAMLVideoBuffer(int id) : CVideoBuffer(id) {};
    void Set(CDVDVideoCodecAmlogic *codec, std::shared_ptr<CAMLCodec> amlcodec, uint64_t omxPts, int amlDuration, uint32_t bufferIndex,
--           uint32_t metadataToken, AMLFrameMetadataPtr metadata, float sdrWhite, float sdrGamma)
-+           uint32_t resetEpoch, uint32_t metadataToken, AMLFrameMetadataPtr metadata,
-+           float sdrWhite, float sdrGamma)
+-           bool progressive, uint32_t metadataToken, AMLFrameMetadataPtr metadata, float sdrWhite,
+-           float sdrGamma)
++           bool progressive, uint32_t resetEpoch, uint32_t metadataToken,
++           AMLFrameMetadataPtr metadata, float sdrWhite, float sdrGamma)
    {
      m_codec = codec;
      m_amlCodec = amlcodec;
-     m_omxPts = omxPts;
+@@ -0,6 +0,7 @@
      m_amlDuration = amlDuration;
      m_bufferIndex = bufferIndex;
+     m_progressive = progressive;
 +    m_resetEpoch = resetEpoch;
      m_metadataToken = metadataToken;
      m_metadata = std::move(metadata);
      m_sdrWhite = sdrWhite;
 @@ -0,6 +0,7 @@
-   uint64_t m_omxPts;
    int m_amlDuration;
    uint32_t m_bufferIndex;
+   bool m_progressive{false};
 +  uint32_t m_resetEpoch{0};
    uint32_t m_metadataToken{0};
    AMLFrameMetadataPtr m_metadata;

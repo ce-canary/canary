@@ -10,7 +10,7 @@ receiver shows its notice and mutes at every pause, seek and resume.
 Only the sink runs in a pause, and a unit straddles most MAT frames,
 so the codec's packer could not end the stream on a unit boundary.
 ---
- .../Engines/ActiveAE/ActiveAESink.cpp         |  60 ++++++-
+ .../Engines/ActiveAE/ActiveAESink.cpp         |  63 ++++++-
  .../Engines/ActiveAE/ActiveAESink.h           |   7 +
  xbmc/cores/AudioEngine/Utils/PackerMAT.cpp    | 158 ++++++++++++++++--
  xbmc/cores/AudioEngine/Utils/PackerMAT.h      |  27 ++-
@@ -19,7 +19,7 @@ so the codec's packer could not end the stream on a unit boundary.
  xbmc/cores/VideoPlayer/Process/ProcessInfo.h  |   1 -
  .../Process/android/ProcessInfoAndroid.cpp    |  15 --
  .../Process/android/ProcessInfoAndroid.h      |   1 -
- 9 files changed, 231 insertions(+), 72 deletions(-)
+ 9 files changed, 234 insertions(+), 72 deletions(-)
 
 diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp
 --- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp
@@ -42,7 +42,7 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp b/xbmc/cor
  {
    m_inMsgEvent = inMsgEvent;
    m_stats = nullptr;
-@@ -0,15 +0,19 @@
+@@ -0,18 +0,22 @@
            return;
  
          case CSinkControlProtocol::FLUSH:
@@ -52,7 +52,10 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp b/xbmc/cor
            // Only discards device audio when asked to, as on a stream flush or pause.
 -          if (m_sink && *reinterpret_cast<const bool*>(msg->data))
 +          if (m_sink && discard)
+           {
              m_sink->Flush();
+             m_audioWritten = false;
+           }
 +          EndMATFrame(discard);
            // the engine keeps counting what the device still plays
            if (m_stats)
@@ -69,8 +72,8 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp b/xbmc/cor
          case CSinkDataProtocol::DRAIN:
 +          EndMATFrame(false);
            m_sink->Drain();
+           m_audioWritten = false;
            msg->Reply(CSinkDataProtocol::ACC);
-           m_state = S_TOP_CONFIGURED_IDLE;
 @@ -0,6 +0,7 @@
            {
              m_sink->Deinitialize();
@@ -93,8 +96,8 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp b/xbmc/cor
            {
 +            EndMATFrame(false);
              m_sink->Drain();
+             m_audioWritten = false;
              m_state = S_TOP_CONFIGURED_IDLE;
-             if (m_extAppFocused)
 @@ -0,6 +0,7 @@
            {
              m_sink->Deinitialize();
@@ -168,7 +171,7 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp b/xbmc/cor
  
    return status.delay * 1000;
  }
-@@ -0,9 +0,17 @@
+@@ -0,9 +0,20 @@
    AEDelayStatus status;
    if (m_sink)
      m_sink->GetDelay(status);
@@ -180,7 +183,10 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp b/xbmc/cor
 +void CActiveAESink::EndMATFrame(bool discard)
 +{
 +  if (m_sink && m_packerMAT->Close(discard))
++  {
 +    OutputSamples(&m_sampleOfSilence);
++    m_audioWritten = true;
++  }
 +}
 +
  void CActiveAESink::SwapInit(CSampleBuffer* samples)
@@ -210,9 +216,9 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.h b/xbmc/cores
    // with `filled`, adds the frames the device took and leaves the delay unreported
    unsigned int OutputSamples(CSampleBuffer* samples, unsigned int* filled = nullptr);
 @@ -0,6 +0,9 @@
-   int m_sinkLatency;
    std::unique_ptr<CAEBitstreamPacker> m_packer;
    bool m_needIecPack{false};
+   bool m_audioWritten{false};
 +  // packs TrueHD on an IEC sink, and the packed frames of one write
 +  std::unique_ptr<CPackerMAT> m_packerMAT;
 +  std::vector<uint8_t> m_matPacked;

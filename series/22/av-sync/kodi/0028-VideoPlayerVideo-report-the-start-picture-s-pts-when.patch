@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Tue, 1 Dec 2026 14:47:19 -0600
+Subject: [PATCH] VideoPlayerVideo: report the start picture's pts when video
+ starts
+
+The start message reports the pts of the next picture when the stream
+already runs at speed at its first output. That happens when caching
+ends before the first picture, as when a short file is read to its end.
+The player then starts the clock from the next picture's time, not from
+the picture just shown.
+---
+ xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp b/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
+--- a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
+@@ -0,7 +0,9 @@
+                   diCompensation / (DVD_TIME_BASE / 1000), DI_PIPELINE_FIELDS, m_fFrameRate);
+       }
+ 
+-      msg.timestamp = hasTimestamp ? (pts + m_renderManager.GetDelay() * 1000 + diCompensation) : DVD_NOPTS_VALUE;
++      msg.timestamp = hasTimestamp
++                          ? (m_picture.pts + m_renderManager.GetDelay() * 1000 + diCompensation)
++                          : DVD_NOPTS_VALUE;
+       m_messageParent.Put(std::make_shared<CDVDMsgType<SStartMsg>>(CDVDMsg::PLAYER_STARTED, msg));
+     }
+ 

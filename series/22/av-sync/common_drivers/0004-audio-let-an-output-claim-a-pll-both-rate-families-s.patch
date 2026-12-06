@@ -7,7 +7,7 @@ The outputs set their rate on the source PLL without holding it, so
 outputs that share one retune it under each other. On sc2, HDMI PCM
 and 44.1 kHz passthrough share MPLL2, and a passthrough start slows a
 running 48 kHz PCM stream by 8%. hifi_pll makes both rate families
-within 0.1 ppm, but every output would share it.
+within 0.03 ppm, but every output would share it.
 ---
  sound/soc/amlogic/auge/audio_utils.c | 42 ++++++++++++++++
  sound/soc/amlogic/auge/audio_utils.h |  5 ++

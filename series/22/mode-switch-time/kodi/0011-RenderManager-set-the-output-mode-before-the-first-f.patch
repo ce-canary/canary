@@ -10,11 +10,11 @@ them, and the first frames play on the old refresh rate. An earlier set
 needs the meson_hdmi same-mode check and amdv output query.
 ---
  xbmc/cores/VideoPlayer/VideoPlayer.cpp        |   5 +
- .../VideoRenderers/RenderManager.cpp          | 130 +++++++++++-------
+ .../VideoRenderers/RenderManager.cpp          | 128 +++++++++++-------
  .../VideoRenderers/RenderManager.h            |   8 +-
  xbmc/utils/AMLUtils.cpp                       |  12 --
  xbmc/utils/AMLUtils.h                         |   1 -
- 5 files changed, 91 insertions(+), 65 deletions(-)
+ 5 files changed, 90 insertions(+), 64 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
@@ -114,10 +114,10 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
    m_clockSync.Reset();
    m_dvdClock.GetVsyncPhase().SetPhasePeriod(0);
    m_picture.Reset();
-@@ -0,55 +0,58 @@
+@@ -0,52 +0,15 @@
+   {
+     if (CServiceBroker::GetWinSystem()->GetGfxContext().IsFullScreenVideo() && CServiceBroker::GetWinSystem()->GetGfxContext().IsFullScreenRoot())
      {
-       auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now() - m_videostarted);
- 
 -      if (m_amdv_wait_delay == -1)
 -        return;
 -
@@ -126,8 +126,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
 -        m_amdv_wait_delay--;
 -        return;
 -      }
--      else if (!CServiceBroker::GetDataCacheCore().IsVideoHwDecoder() || aml_video_started() ||
--               elapsed > std::chrono::seconds(m_render_timeout))
+-      else if (IsSwitchGateOpen())
 -      {
 -        const RenderStereoMode user_stereo_mode =
 -          CServiceBroker::GetGUI()->GetStereoscopicsManager().GetStereoModeByUser();
@@ -170,13 +169,15 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
 +          return;
        }
 +
-+      if (!CServiceBroker::GetDataCacheCore().IsVideoHwDecoder() || aml_video_started() ||
-+          elapsed > std::chrono::seconds(m_render_timeout))
++      if (IsSwitchGateOpen())
 +        SwitchResolution();
-+    }
-+  }
-+}
-+
+     }
+   }
+ }
+@@ -0,6 +0,46 @@
+          std::chrono::system_clock::now() - m_videostarted > std::chrono::seconds(m_render_timeout);
+ }
+ 
 +void CRenderManager::SwitchResolution()
 +{
 +  const RenderStereoMode user_stereo_mode =
@@ -195,7 +196,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
 +      // a vsync step already past its m_switching test finishes its queue first
 +      std::unique_lock lock(m_statelock);
 +      m_switching = true;
-     }
++    }
 +    CServiceBroker::GetWinSystem()->GetGfxContext().SetHDRType(m_picture.hdrType);
 +    RESOLUTION res = CResolutionUtils::ChooseBestResolution(
 +        m_fps, m_picture.iWidth, m_picture.iHeight, !m_picture.stereoMode.empty());
@@ -212,19 +213,23 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
 +    m_switchEnd = std::chrono::steady_clock::now();
 +    if (m_presenting)
 +      m_pRenderer->WakeVsyncPresent();
-   }
++  }
 +  m_bTriggerUpdateResolution = false;
 +  m_playerPort->VideoParamsChange();
- }
- 
++}
++
  void CRenderManager::TriggerUpdateResolution(float fps, int width, int height, std::string &stereomode)
-@@ -0,11 +0,19 @@
+ {
+   if (width)
+@@ -0,6 +0,7 @@
      m_picture.iWidth = width;
      m_picture.iHeight = height;
      m_picture.stereoMode = stereomode;
 +    m_awaitConfigure = true;
    }
-   m_videostarted = std::chrono::system_clock::now();
+   {
+     std::unique_lock lock(m_statelock);
+@@ -0,6 +0,13 @@
    m_bTriggerUpdateResolution = true;
  }
  
@@ -255,8 +260,8 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/
  
 +  void SwitchResolution();
    void UpdateLatencyTweak();
-   //! Render thread: reads the refresh rate of the display mode when the mode changes or is applied
-   //! again
+   //! The picture gate of a refresh switch: software decode, or the hardware decoder has started
+   //! its output or timed out since the trigger
 @@ -0,6 +0,9 @@
    CCriticalSection m_presentlock;
    CCriticalSection m_datalock;

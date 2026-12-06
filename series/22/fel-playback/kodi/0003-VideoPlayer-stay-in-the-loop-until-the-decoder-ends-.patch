@@ -72,7 +72,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
    if (!drop)
      m_CurrentVideo.packets++;
 @@ -0,6 +0,7 @@
-   m_syncStartPtsWait.reset();
+   m_startHeldForLead = false;
    m_seekStart = false;
    m_navTail = false;
 +  m_videoDrained = false;

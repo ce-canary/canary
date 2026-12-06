@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sat, 5 Dec 2026 16:33:13 -0600
+Subject: [PATCH] DVDInputStreamBluray: forget the MVC extension once it is
+ disabled
+
+A disabled extension still left an MVC playlist marked as one. The
+player then plays its base view as plain H.264, yet the next item's
+clip was withheld, so the picture was not kept across item joins for
+the rest of the disc.
+---
+ xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
+--- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
++++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
+@@ -0,6 +0,7 @@
+   CloseMVCDemux();
+   m_bMVCDisabled = true;
+   m_bMVCPlayback = false;
++  m_hasMVCExtension = false;
+ }
+ 
+ // counted after the events of the read have opened their clip spans

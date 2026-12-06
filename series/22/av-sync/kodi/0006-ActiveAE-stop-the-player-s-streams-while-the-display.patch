@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Fri, 4 Dec 2026 12:34:53 -0600
+Subject: [PATCH] ActiveAE: stop the player's streams while the display is lost
+
+At a display loss the player stops its clock. The engine closes only an
+HDMI-type sink and keeps feeding any other, so the sync error grows by
+the loss. The player's pause stops only its audio thread, not the
+engine. The engine can get the display reset before the clock runs again,
+so a restarted sync could measure against a standing clock.
+---
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 41 +++++++++++++++----
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.h   |  1 +
+ xbmc/cores/AudioEngine/Interfaces/AEStream.h  |  4 ++
+ xbmc/cores/VideoPlayer/AudioSinkAE.cpp        | 10 +++++
+ xbmc/cores/VideoPlayer/AudioSinkAE.h          |  2 +
+ xbmc/cores/VideoPlayer/DVDClock.cpp           |  6 +++
+ xbmc/cores/VideoPlayer/DVDClock.h             |  2 +
+ 7 files changed, 59 insertions(+), 7 deletions(-)
+
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+@@ -0,7 +0,12 @@
+         case CActiveAEControlProtocol::KEEPCONFIG:
+           m_extKeepConfig = std::chrono::milliseconds(*reinterpret_cast<unsigned int*>(msg->data));
+           return;
++        case CActiveAEControlProtocol::DISPLAYLOST:
++          m_displayLost = true;
++          msg->Reply(CActiveAEControlProtocol::ACC);
++          return;
+         case CActiveAEControlProtocol::DISPLAYRESET:
++          m_displayLost = false;
+           return;
+         case CActiveAEControlProtocol::APPFOCUSED:
+           m_sink.m_controlPort.SendOutMessage(CSinkControlProtocol::APPFOCUSED, msg->data, sizeof(bool));
+@@ -0,8 +0,11 @@
+             m_state = AE_TOP_CONFIGURED_SUSPEND;
+             m_extDeferData = true;
+           }
+-          msg->Reply(CActiveAEControlProtocol::ACC);
+-          return;
++          break;
++        case CActiveAEControlProtocol::DISPLAYRESET:
++          m_state = AE_TOP_CONFIGURED_PLAY;
++          m_extTimeout = 0ms;
++          break;
+         case CActiveAEControlProtocol::DEVICECHANGE:
+           time_t now;
+           time(&now);
+@@ -0,6 +0,7 @@
+         switch (signal)
+         {
+         case CActiveAEControlProtocol::DISPLAYRESET:
++          m_displayLost = false;
+           if (m_extSuspended)
+             return;
+           CLog::Log(LOGDEBUG,"CActiveAE - display reset event");
+@@ -0,12 +0,23 @@
+ bool CActiveAE::RunStages()
+ {
+   bool busy = false;
++  auto stopped = [this](CActiveAEStream* stream)
++  {
++    if (stream->m_paused)
++      return true;
++    if (!m_displayLost || !stream->m_pClock || !stream->m_pClock->IsClockHeld())
++      return false;
++
++    // the sync restarts once the player's clock runs again
++    stream->m_syncState = CAESyncInfo::AESyncState::SYNC_START;
++    return true;
++  };
+ 
+   // serve input streams
+   std::list<CActiveAEStream*>::iterator it;
+   for (it = m_streams.begin(); it != m_streams.end(); ++it)
+   {
+-    if ((*it)->m_processingBuffers && !(*it)->m_paused)
++    if ((*it)->m_processingBuffers && !stopped(*it))
+       busy = (*it)->m_processingBuffers->ProcessBuffers();
+ 
+     if ((*it)->m_streamIsBuffering &&
+@@ -0,12 +0,19 @@
+       if ((*it)->m_paused && (*it)->m_started && m_settings.lowLatencyMode)
+         m_targetBufferLevel = m_initialTargetBufferLevel;
+ 
+-      if ((*it)->m_paused || !(*it)->m_started || !(*it)->m_processingBuffers || !(*it)->m_pClock)
++      if (!(*it)->m_started || !(*it)->m_processingBuffers || !(*it)->m_pClock || stopped(*it))
+         continue;
+ 
+       if ((*it)->m_processingBuffers->m_outputSamples.empty())
+         continue;
+ 
++      // a start sync measures only against a running clock
++      if ((*it)->m_syncState != CAESyncInfo::SYNC_INSYNC && (*it)->m_pClock->IsClockPaused())
++      {
++        (*it)->m_syncError.Flush(100ms);
++        continue;
++      }
++
+       CSampleBuffer *buf = (*it)->m_processingBuffers->m_outputSamples.front();
+       if (buf->timestamp)
+       {
+@@ -0,7 +0,7 @@
+       bool allStreamsReady = true;
+       for (it = m_streams.begin(); it != m_streams.end(); ++it)
+       {
+-        if ((*it)->m_paused || !(*it)->m_started || !(*it)->m_processingBuffers)
++        if (stopped(*it) || !(*it)->m_started || !(*it)->m_processingBuffers)
+           continue;
+ 
+         if ((*it)->m_processingBuffers->m_outputSamples.empty())
+@@ -0,7 +0,7 @@
+       bool needClamp = false;
+       for (it = m_streams.begin(); it != m_streams.end() && allStreamsReady; ++it)
+       {
+-        if ((*it)->m_paused || !(*it)->m_processingBuffers)
++        if (stopped(*it) || !(*it)->m_processingBuffers)
+           continue;
+ 
+         if (!(*it)->m_processingBuffers->m_outputSamples.empty())
+@@ -0,7 +0,7 @@
+       CSampleBuffer *buffer;
+       for (it = m_streams.begin(); it != m_streams.end(); ++it)
+       {
+-        if (!(*it)->m_processingBuffers->m_outputSamples.empty() && !(*it)->m_paused)
++        if (!(*it)->m_processingBuffers->m_outputSamples.empty() && !stopped(*it))
+         {
+           (*it)->m_started = true;
+           buffer = SyncStream(*it);
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
+@@ -0,6 +0,7 @@
+   bool m_extDeferData;
+   std::queue<time_t> m_extLastDeviceChange;
+   bool m_extSuspended = false;
++  bool m_displayLost{false};
+   bool m_isWinSysReg = false;
+ 
+   enum
+diff --git a/xbmc/cores/AudioEngine/Interfaces/AEStream.h b/xbmc/cores/AudioEngine/Interfaces/AEStream.h
+--- a/xbmc/cores/AudioEngine/Interfaces/AEStream.h
++++ b/xbmc/cores/AudioEngine/Interfaces/AEStream.h
+@@ -0,6 +0,10 @@
+   virtual ~IAEClockCallback() = default;
+   virtual double GetClock() = 0;
+   virtual double GetClockSpeed() { return 1.0; }
++  //! Whether the player's clock is paused, as at a pause or a display loss
++  virtual bool IsClockPaused() { return false; }
++  //! Whether the player holds its clock while the display is lost
++  virtual bool IsClockHeld() { return false; }
+ };
+ 
+ class CAESyncInfo
+diff --git a/xbmc/cores/VideoPlayer/AudioSinkAE.cpp b/xbmc/cores/VideoPlayer/AudioSinkAE.cpp
+--- a/xbmc/cores/VideoPlayer/AudioSinkAE.cpp
++++ b/xbmc/cores/VideoPlayer/AudioSinkAE.cpp
+@@ -0,6 +0,16 @@
+     return 1.0;
+ }
+ 
++bool CAudioSinkAE::IsClockPaused()
++{
++  return m_pClock && m_pClock->IsPaused();
++}
++
++bool CAudioSinkAE::IsClockHeld()
++{
++  return m_pClock && m_pClock->IsHeld();
++}
++
+ CAEStreamInfo::DataType CAudioSinkAE::GetPassthroughStreamType(AVCodecID codecId,
+                                                                int samplerate,
+                                                                int profile)
+diff --git a/xbmc/cores/VideoPlayer/AudioSinkAE.h b/xbmc/cores/VideoPlayer/AudioSinkAE.h
+--- a/xbmc/cores/VideoPlayer/AudioSinkAE.h
++++ b/xbmc/cores/VideoPlayer/AudioSinkAE.h
+@@ -0,6 +0,8 @@
+ 
+   double GetClock() override;
+   double GetClockSpeed() override;
++  bool IsClockPaused() override;
++  bool IsClockHeld() override;
+ 
+   CAEStreamInfo::DataType GetPassthroughStreamType(AVCodecID codecId, int samplerate, int profile);
+ 
+diff --git a/xbmc/cores/VideoPlayer/DVDClock.cpp b/xbmc/cores/VideoPlayer/DVDClock.cpp
+--- a/xbmc/cores/VideoPlayer/DVDClock.cpp
++++ b/xbmc/cores/VideoPlayer/DVDClock.cpp
+@@ -0,6 +0,12 @@
+   return m_pauseClock != 0;
+ }
+ 
++bool CDVDClock::IsHeld() const
++{
++  std::unique_lock lock(m_critSection);
++  return m_paused;
++}
++
+ void CDVDClock::Advance(double time)
+ {
+   std::unique_lock lock(m_critSection);
+diff --git a/xbmc/cores/VideoPlayer/DVDClock.h b/xbmc/cores/VideoPlayer/DVDClock.h
+--- a/xbmc/cores/VideoPlayer/DVDClock.h
++++ b/xbmc/cores/VideoPlayer/DVDClock.h
+@@ -0,6 +0,8 @@
+ 
+   void Pause(bool pause);
+   bool IsPaused() const;
++  //! Whether Pause() holds the clock
++  bool IsHeld() const;
+   void Advance(double time);
+ 
+ protected:

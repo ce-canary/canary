@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sat, 5 Dec 2026 17:46:45 -0600
+Subject: [PATCH] DVDInputStreamBluray: clear the MVC extension of the previous
+ playlist
+
+A playlist without an MVC extension kept the MVC state of the playlist
+before it. After a 3D playlist, a 2D one opened the dependent view of
+a sub path it does not have. A title released at its end kept its
+queue of dependent view clips, which index the freed title info.
+---
+ .../VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp   | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
+--- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
++++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
+@@ -0,6 +0,8 @@
+ {
+   const int totalTime = GetTotalTime();
+   FreeTitleInfo();
++  EMPTY_QUEUE(m_clipQueue);
++  m_nMVCClip = nullptr;
+   m_endedTitleTime = totalTime;
+ }
+ 
+@@ -0,6 +0,9 @@
+ bool CDVDInputStreamBluray::ProcessItem(int playitem)
+ {
+   FreeTitleInfo();
++  m_bMVCPlayback = false;
++  m_hasMVCExtension = false;
++  EMPTY_QUEUE(m_clipQueue);
+ 
+   m_titleInfo = bd_get_playlist_info(m_bd, playitem, m_angle);
+ 
+@@ -0,7 +0,7 @@
+ bool CDVDInputStreamBluray::OpenMVCDemux(int playItem)
+ {
+   MPLS_PL *pl = bd_get_title_mpls(m_bd);
+-  if (!pl)
++  if (!pl || !m_titleInfo)
+     return false;
+ 
+   std::string strFileName;

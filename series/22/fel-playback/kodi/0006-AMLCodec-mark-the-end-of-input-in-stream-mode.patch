@@ -181,8 +181,8 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/Vide
    void          SetDrain(bool drain);
 +  void          SendInputEnd();
    void          SetDoviZeroLevel5(bool value);
-   void          SetVideoRect(const CRect &SrcRect, const CRect &DestRect);
-   void          SetVideoRate(int videoRate);
+   void          SetHevcMvPair(int doubleWriteMode, int pocOffset)
+   {
 @@ -0,6 +0,7 @@
    std::string   GetVfmMap(const std::string &name);
    void          SetVfmMap(const std::string &name, const std::string &map);

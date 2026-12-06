@@ -5,7 +5,7 @@ Subject: [PATCH] DT: sm1: run the audio outputs from hifi_pll
 
 The sm1 audio outputs run from MPLLs for both rate families. The MPLLs
 run about 20 ppm slow, so audio drifts against video by about 1.2 ms a
-minute. hifi_pll makes both families exactly.
+minute. hifi_pll makes both families within 0.03 ppm.
 ---
  .../boot/dts/amlogic/coreelec_sm1_common.dtsi | 33 ++++++++++++++++++-
  1 file changed, 32 insertions(+), 1 deletion(-)

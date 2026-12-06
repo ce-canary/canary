@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Tue, 27 Oct 2026 16:09:39 -0500
+Subject: [PATCH] DVDInputStreamBluray: let libbluray pick the profile for 3D
+ discs
+
+Kodi preset player profile 6 for every disc before open. That stops
+libbluray's per-disc 3D setup, so 3D discs see a non-3D player and
+refuse to play. That setup also prefers 3D output, whatever Kodi's
+stereoscopic playback mode says.
+---
+ .../VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
+--- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
++++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
+@@ -0,6 +0,7 @@
+ #include "URL.h"
+ #include "filesystem/BlurayCallback.h"
+ #include "filesystem/SpecialProtocol.h"
++#include "guilib/StereoscopicsManager.h"
+ #include "settings/Settings.h"
+ #include "settings/SettingsComponent.h"
+ #include "utils/AMLUtils.h"
+@@ -0,6 +0,12 @@
+     return false;
+   }
+ 
++  // set after open, where a 3D disc presets 3D output
++  if (CServiceBroker::GetSettingsComponent()->GetSettings()->GetInt(
++          CSettings::SETTING_VIDEOPLAYER_STEREOSCOPICPLAYBACKMODE) ==
++      STEREOSCOPIC_PLAYBACK_MODE_MONO)
++    bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_OUTPUT_PREFER, BLURAY_OUTPUT_PREFER_2D);
++
+   m_nTitles = bd_get_titles(m_bd, TITLES_RELEVANT, 0);
+ 
+   if (URIUtils::HasExtension(filename, ".mpls"))
+@@ -0,6 +0,7 @@
+   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_REGION_CODE, static_cast<uint32_t>(region));
+   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_PARENTAL, 99);
+   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_3D_CAP, 0xffffffff);
++#if (BLURAY_VERSION < BLURAY_VERSION_CODE(1, 1, 0))
+ #if (BLURAY_VERSION >= BLURAY_VERSION_CODE(1, 0, 2))
+   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_PLAYER_PROFILE, BLURAY_PLAYER_PROFILE_6_v3_1);
+   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_UHD_CAP, 0xffffffff);
+@@ -0,6 +0,7 @@
+   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_HDR_PREFERENCE, 0xffffffff);
+ #else
+   bd_set_player_setting(m_bd, BLURAY_PLAYER_SETTING_PLAYER_PROFILE, BLURAY_PLAYER_PROFILE_5_v2_4);
++#endif
+ #endif
+ 
+   const std::string audioLang{g_langInfo.GetDVDAudioLanguage().AsIso6392T()};

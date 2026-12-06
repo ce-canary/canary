@@ -1,0 +1,140 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 15 Nov 2026 17:16:03 -0600
+Subject: [PATCH] ActiveAE: keep a handed start error until the player applies
+ it
+
+A late start handed to the player's clock is reported as the stream's
+sync error. One second later the engine dropped it, read or not, and a
+player that added no audio in that second lost the hand-off. A start
+sync forgot it, so its first measurement could span a hand-off the
+player read before the start and applied after it.
+---
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 38 ++++++++++++++++---
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.h   |  9 ++++-
+ 2 files changed, 41 insertions(+), 6 deletions(-)
+
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+@@ -0,11 +0,27 @@
+       info.state = str.m_syncState;
+       info.syncErrorHandedOver = str.m_syncErrorHandedOver;
+       info.rr = str.m_resampleRatio;
++      str.m_handoverRead = str.m_syncState == CAESyncInfo::AESyncState::SYNC_INSYNC &&
++                           str.m_syncErrorHandedOver && str.m_errorTimeTaken != str.m_errorTime;
++      str.m_errorTimeTaken = str.m_errorTime;
+       return;
+     }
+   }
+ }
+ 
++bool CEngineStats::IsSyncErrorApplied(CActiveAEStream* stream)
++{
++  std::unique_lock lock(m_lock);
++  for (const auto& str : m_streamStats)
++  {
++    if (str.m_streamId == stream->m_id)
++      return !str.m_handoverRead &&
++             (str.m_syncState != CAESyncInfo::AESyncState::SYNC_INSYNC ||
++              !str.m_syncErrorHandedOver || str.m_errorTimeTaken == str.m_errorTime);
++  }
++  return true;
++}
++
+ float CEngineStats::GetCacheTime(CActiveAEStream *stream)
+ {
+   std::unique_lock lock(m_lock);
+@@ -0,7 +0,10 @@
+           // a resume dropped while not configured still ends the player's pause
+           CActiveAEStream* stream = *reinterpret_cast<CActiveAEStream**>(msg->data);
+           if (m_stats.TakeSyncPaused(stream) || stream->m_paused)
++          {
+             stream->m_syncState = CAESyncInfo::AESyncState::SYNC_START;
++            stream->m_lateStartHandedOver = false;
++          }
+           stream->m_paused = false;
+           break;
+         }
+@@ -0,7 +0,10 @@
+         case CActiveAEControlProtocol::RESUMESTREAM:
+           stream = *(CActiveAEStream**)msg->data;
+           if (m_stats.TakeSyncPaused(stream) || stream->m_paused)
++          {
+             stream->m_syncState = CAESyncInfo::AESyncState::SYNC_START;
++            stream->m_lateStartHandedOver = false;
++          }
+           stream->m_paused = false;
+           streaming = true;
+           m_sink.m_controlPort.SendOutMessage(CSinkControlProtocol::STREAMING, &streaming, sizeof(bool));
+@@ -0,7 +0,8 @@
+         case CActiveAEControlProtocol::RESUMESTREAM:
+           CActiveAEStream *stream;
+           stream = *(CActiveAEStream**)msg->data;
+-          m_stats.TakeSyncPaused(stream);
++          if (m_stats.TakeSyncPaused(stream) || stream->m_paused)
++            stream->m_lateStartHandedOver = false;
+           stream->m_paused = false;
+           stream->m_syncState = CAESyncInfo::AESyncState::SYNC_START;
+           m_state = AE_TOP_CONFIGURED_PLAY;
+@@ -0,6 +0,7 @@
+   m_stats.TakeSyncPaused(stream);
+   stream->m_paused = false;
+   stream->m_syncState = CAESyncInfo::AESyncState::SYNC_START;
++  stream->m_lateStartHandedOver = false;
+   stream->m_syncError.Flush();
+   stream->ResetFreeBuffers();
+ 
+@@ -0,7 +0,6 @@
+     stream->m_syncError.Flush(100ms);
+     stream->m_processingBuffers->SetRR(1.0, m_settings.atempoThreshold);
+     stream->m_resampleIntegral = 0;
+-    stream->m_lateStartHandedOver = false;
+     stream->m_pauseBurstCarry = 0.0;
+     stream->m_silentSinceSyncStart = true;
+     stream->m_syncSinkReports = m_stats.GetSinkReports();
+@@ -0,9 +0,14 @@
+   std::chrono::milliseconds timeout = (stream->m_syncState != CAESyncInfo::AESyncState::SYNC_INSYNC)
+                                           ? 100ms
+                                           : stream->GetErrorInterval();
+-  bool newerror = stream->m_syncError.Get(error, timeout);
+-
+-  if (newerror && stream->m_lateStartHandedOver)
++  // an error handed to the player stays reported until the player applied it, also across a start
++  // sync, as the player applies one it read before the start only at its next packet; it drops
++  // one at a pause or flush, and no packet follows a drain to read or apply it
++  const bool handedOver = stream->m_lateStartHandedOver && !stream->m_drain;
++  bool newerror = (!handedOver || m_stats.IsSyncErrorApplied(stream)) &&
++                  stream->m_syncError.Get(error, timeout);
++
++  if (newerror && handedOver)
+   {
+     // Mostly averaged before the player moved its clock to the late audio, so neither acted upon
+     // nor reported.
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
+@@ -0,7 +0,10 @@
+   void PauseStream(CActiveAEStream* stream);
+   bool TakeSyncPaused(CActiveAEStream* stream);
+   void GetDelay(AEDelayStatus& status, CActiveAEStream *stream);
++  // also marks the reported sync error as read by the player
+   void GetSyncInfo(CAESyncInfo& info, CActiveAEStream *stream);
++  // whether the player applied every handed over error it read and can read no other
++  bool IsSyncErrorApplied(CActiveAEStream* stream);
+   float GetCacheTime(CActiveAEStream *stream);
+   float GetCacheTotal();
+   float GetMaxDelay() const;
+@@ -0,7 +0,11 @@
+     double m_bufferedTime;
+     double m_resampleRatio;
+     double m_syncError;
+-    unsigned int m_errorTime;
++    unsigned int m_errorTime{0};
++    // the error time the player last read
++    unsigned int m_errorTimeTaken{0};
++    // the player's last read took a handed over error, which it applies before it reads again
++    bool m_handoverRead{false};
+     CAESyncInfo::AESyncState m_syncState;
+     bool m_syncErrorHandedOver{false};
+     // paused by the player since the engine last restarted the stream's sync

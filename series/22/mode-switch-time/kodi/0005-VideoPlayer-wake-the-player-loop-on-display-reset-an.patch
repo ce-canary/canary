@@ -9,11 +9,11 @@ A start sync or a display reset posted meanwhile waits out the sleep.
 The first frame of a fully buffered clip, such as a Blu-ray menu
 intro, then holds up to 100 ms before the clock starts.
 ---
- xbmc/cores/VideoPlayer/DVDMessageQueue.cpp | 12 +++++++++++
+ xbmc/cores/VideoPlayer/DVDMessageQueue.cpp | 12 ++++++++++
  xbmc/cores/VideoPlayer/DVDMessageQueue.h   |  1 +
- xbmc/cores/VideoPlayer/VideoPlayer.cpp     | 25 +++++++++++++++-------
+ xbmc/cores/VideoPlayer/VideoPlayer.cpp     | 27 ++++++++++++++--------
  xbmc/cores/VideoPlayer/VideoPlayer.h       |  2 ++
- 4 files changed, 32 insertions(+), 8 deletions(-)
+ 4 files changed, 33 insertions(+), 9 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/DVDMessageQueue.cpp b/xbmc/cores/VideoPlayer/DVDMessageQueue.cpp
 --- a/xbmc/cores/VideoPlayer/DVDMessageQueue.cpp
@@ -102,10 +102,18 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
          continue;
        }
  
-@@ -0,7 +0,7 @@
+@@ -0,14 +0,14 @@
        if (navWait)
        {
          PollBlurayEvents();
+-        CThread::Sleep(10ms);
++        m_messenger.WaitForMessage(10ms);
+         continue;
+       }
+ 
+       // a start held for the release lead keeps its queues; the hold ends on its own events
+       if (m_startHeldForLead)
+       {
 -        CThread::Sleep(10ms);
 +        m_messenger.WaitForMessage(10ms);
          continue;

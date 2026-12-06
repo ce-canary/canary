@@ -1,0 +1,454 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 1 Nov 2026 09:24:29 -0600
+Subject: [PATCH] ActiveAE: resync passthrough and transcode after a delay
+ change
+
+Passthrough and transcode output do not follow a clock sync phase
+shift while they play, so the rest of a delay change stays between
+audio and video. It is booked only at the next pause, seek or stream
+change, which may never come. The player cannot tell when a slider, a
+dialog or a JSON-RPC change ends.
+---
+ xbmc/application/ApplicationPlayer.cpp        |  7 +++++
+ xbmc/application/ApplicationPlayer.h          |  6 ++++
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp |  9 ++++++
+ xbmc/cores/AudioEngine/Interfaces/AEStream.h  |  2 ++
+ xbmc/cores/IPlayer.h                          |  5 ++++
+ xbmc/cores/VideoPlayer/AudioSinkAE.cpp        |  5 ++++
+ xbmc/cores/VideoPlayer/AudioSinkAE.h          |  1 +
+ xbmc/cores/VideoPlayer/VideoPlayer.cpp        |  6 ++++
+ xbmc/cores/VideoPlayer/VideoPlayer.h          |  1 +
+ .../VideoRenderers/RenderManager.cpp          |  6 +++-
+ .../VideoRenderers/RenderManager.h            |  3 ++
+ xbmc/cores/VideoPlayer/VsyncPhase.cpp         | 17 +++++++++++
+ xbmc/cores/VideoPlayer/VsyncPhase.h           |  5 ++++
+ xbmc/dialogs/GUIDialogSlider.cpp              |  2 ++
+ xbmc/guilib/ISliderCallback.h                 |  7 +++++
+ xbmc/interfaces/json-rpc/PlayerOperations.cpp |  2 ++
+ xbmc/video/PlayerController.cpp               | 30 +++++++++++++++++++
+ xbmc/video/PlayerController.h                 |  6 ++++
+ xbmc/video/dialogs/GUIDialogAudioSettings.cpp | 15 ++++++++++
+ xbmc/video/dialogs/GUIDialogAudioSettings.h   |  2 ++
+ 20 files changed, 136 insertions(+), 1 deletion(-)
+
+diff --git a/xbmc/application/ApplicationPlayer.cpp b/xbmc/application/ApplicationPlayer.cpp
+--- a/xbmc/application/ApplicationPlayer.cpp
++++ b/xbmc/application/ApplicationPlayer.cpp
+@@ -0,6 +0,13 @@
+     player->SetAVDelay(fValue);
+ }
+ 
++void CApplicationPlayer::CommitAVDelay()
++{
++  std::shared_ptr<IPlayer> player = GetInternal();
++  if (player)
++    player->CommitAVDelay();
++}
++
+ void CApplicationPlayer::SetDynamicRangeCompression(long drc)
+ {
+   std::shared_ptr<IPlayer> player = GetInternal();
+diff --git a/xbmc/application/ApplicationPlayer.h b/xbmc/application/ApplicationPlayer.h
+--- a/xbmc/application/ApplicationPlayer.h
++++ b/xbmc/application/ApplicationPlayer.h
+@@ -0,6 +0,12 @@
+   void SeekTimeRelative(int64_t iTime = 0);
+   void SetAudioStream(int iStream);
+   void SetAVDelay(float fValue = 0.0f);
++
++  /*!
++   * \brief Ends an interactive change of the audio delay: the player applies it
++   */
++  void CommitAVDelay();
++
+   void SetBookmarks(const std::vector<std::chrono::milliseconds>& bookmarks);
+   void SetDynamicRangeCompression(long drc);
+   void SetMute(bool bOnOff);
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+@@ -0,6 +0,15 @@
+     return ret;
+   }
+ 
++  // output other than PCM follows a phase shift only through a start sync, which measures it once;
++  // a commit made while the stream is not in sync waits for it
++  if (m_mode != MODE_PCM && stream->m_syncState == CAESyncInfo::AESyncState::SYNC_INSYNC &&
++      stream->m_pClock->TakeSyncShiftCommit())
++  {
++    stream->m_syncState = CAESyncInfo::AESyncState::SYNC_START;
++    CLog::Log(LOGDEBUG, LOGAUDIO, "ActiveAE::SyncStream - phase shift committed");
++  }
++
+   if (stream->m_syncState == CAESyncInfo::AESyncState::SYNC_START)
+   {
+     stream->m_syncState = CAESyncInfo::AESyncState::SYNC_MUTE;
+diff --git a/xbmc/cores/AudioEngine/Interfaces/AEStream.h b/xbmc/cores/AudioEngine/Interfaces/AEStream.h
+--- a/xbmc/cores/AudioEngine/Interfaces/AEStream.h
++++ b/xbmc/cores/AudioEngine/Interfaces/AEStream.h
+@@ -0,6 +0,8 @@
+     period = 0.0;
+     return 0;
+   }
++  //! Whether the clock asks once to book the phase shifts not followed so far
++  virtual bool TakeSyncShiftCommit() { return false; }
+ };
+ 
+ class CAESyncInfo
+diff --git a/xbmc/cores/IPlayer.h b/xbmc/cores/IPlayer.h
+--- a/xbmc/cores/IPlayer.h
++++ b/xbmc/cores/IPlayer.h
+@@ -0,6 +0,11 @@
+   virtual void SetAVDelay(float fValue = 0.0f) {}
+   virtual float GetAVDelay() { return 0.0f; }
+ 
++  /*!
++   * \brief The interactive change of the audio delay has finished, at the value last set
++   */
++  virtual void CommitAVDelay() {}
++
+   virtual void SetSubTitleDelay(float fValue = 0.0f) {}
+   virtual float GetSubTitleDelay()    { return 0.0f; }
+   virtual int GetSubtitleCount() const { return 0; }
+diff --git a/xbmc/cores/VideoPlayer/AudioSinkAE.cpp b/xbmc/cores/VideoPlayer/AudioSinkAE.cpp
+--- a/xbmc/cores/VideoPlayer/AudioSinkAE.cpp
++++ b/xbmc/cores/VideoPlayer/AudioSinkAE.cpp
+@@ -0,6 +0,11 @@
+   return id;
+ }
+ 
++bool CAudioSinkAE::TakeSyncShiftCommit()
++{
++  return m_pClock && m_pClock->GetVsyncPhase().TakeVsyncShiftCommit();
++}
++
+ bool CAudioSinkAE::TakeSeekStart()
+ {
+   return m_seekStart.exchange(false);
+diff --git a/xbmc/cores/VideoPlayer/AudioSinkAE.h b/xbmc/cores/VideoPlayer/AudioSinkAE.h
+--- a/xbmc/cores/VideoPlayer/AudioSinkAE.h
++++ b/xbmc/cores/VideoPlayer/AudioSinkAE.h
+@@ -0,6 +0,7 @@
+   bool IsClockHeld() override;
+   bool TakeSeekStart() override;
+   int FollowSyncPhase(double& shift, double& period) override;
++  bool TakeSyncShiftCommit() override;
+ 
+   CAEStreamInfo::DataType GetPassthroughStreamType(AVCodecID codecId, int samplerate, int profile);
+ 
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+--- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+@@ -0,6 +0,11 @@
+   m_renderManager.SetDelay(static_cast<int>(std::lround(fValue * 1000.0f)));
+ }
+ 
++void CVideoPlayer::CommitAVDelay()
++{
++  m_renderManager.CommitDelay();
++}
++
+ float CVideoPlayer::GetAVDelay()
+ {
+   return static_cast<float>(m_renderManager.GetDelay()) / 1000.0f;
+@@ -0,6 +0,7 @@
+   m_processInfo->SetVideoSettings(settings);
+   m_renderManager.SetVideoSettings(settings);
+   m_renderManager.SetDelay(static_cast<int>(std::lround(settings.m_AudioDelay * 1000.0f)));
++  m_renderManager.CommitDelay();
+   m_renderManager.SetSubtitleVerticalPosition(settings.m_subtitleVerticalPosition,
+                                               settings.m_subtitleVerticalPositionSave);
+   m_VideoPlayerVideo->EnableSubtitle(settings.m_SubtitleOn);
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.h b/xbmc/cores/VideoPlayer/VideoPlayer.h
+--- a/xbmc/cores/VideoPlayer/VideoPlayer.h
++++ b/xbmc/cores/VideoPlayer/VideoPlayer.h
+@@ -0,6 +0,7 @@
+   bool CanPause() const override;
+   void SetAVDelay(float fValue = 0.0f) override;
+   float GetAVDelay() override;
++  void CommitAVDelay() override;
+   bool IsInMenu() const override;
+ 
+   /*!
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+@@ -0,13 +0,17 @@
+   if (!m_showVideo && !m_forceNext)
+     return;
+ 
+-  // a phase shift can move the clock, so it goes before the clock of the release is taken
++  // a phase shift can move the clock, so it goes before the clock of the release is taken;
++  // a commit is taken first, so the delays set before it are applied before it is passed on
++  const bool commit = m_videoDelayCommit.exchange(false);
+   const int videoDelay = m_videoDelay;
+   if (videoDelay != m_appliedVideoDelay)
+   {
+     m_dvdClock.GetVsyncPhase().ShiftVsyncPhase(DVD_MSEC_TO_TIME(videoDelay - m_appliedVideoDelay));
+     m_appliedVideoDelay = videoDelay;
+   }
++  if (commit)
++    m_dvdClock.GetVsyncPhase().CommitVsyncShift();
+ 
+   double vsyncAdjust = 0.0;
+   const double frameOnScreen = m_dvdClock.GetClock(m_releaseClockEpoch, vsyncAdjust);
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+@@ -0,6 +0,8 @@
+ 
+   void SetDelay(int delay) { m_videoDelay = delay; }
+   int GetDelay() { return m_videoDelay; }
++  // the audio books what it has not followed of the delay changes set so far
++  void CommitDelay() { m_videoDelayCommit = true; }
+ 
+   /*!
+    * \brief How far ahead of the clock the picture on screen is, in DVD clock units.
+@@ -0,6 +0,7 @@
+   std::atomic_int m_videoDelay = {};
+   // the video delay the release and the clock sync phase use, presenter or render thread only
+   int m_appliedVideoDelay{0};
++  std::atomic_bool m_videoDelayCommit{false};
+ 
+   int m_QueueSize = 2;
+   int m_QueueSkip = 0;
+diff --git a/xbmc/cores/VideoPlayer/VsyncPhase.cpp b/xbmc/cores/VideoPlayer/VsyncPhase.cpp
+--- a/xbmc/cores/VideoPlayer/VsyncPhase.cpp
++++ b/xbmc/cores/VideoPlayer/VsyncPhase.cpp
+@@ -0,7 +0,24 @@
+   std::unique_lock lock(m_clock.m_critSection);
+ 
+   m_shiftFollowed = m_shift;
++  m_shiftCommit = false;
+   shift = m_shift;
+   period = m_state == State::NONE || m_clock.m_speedAdjust != 0 ? 0.0 : m_phasePeriod;
+   return GetVsyncPhaseId();
+ }
++
++void CVsyncPhase::CommitVsyncShift()
++{
++  std::unique_lock lock(m_clock.m_critSection);
++
++  m_shiftCommit = m_shift != m_shiftFollowed;
++}
++
++bool CVsyncPhase::TakeVsyncShiftCommit()
++{
++  std::unique_lock lock(m_clock.m_critSection);
++
++  const bool commit = m_shiftCommit && m_shift != m_shiftFollowed;
++  m_shiftCommit = false;
++  return commit;
++}
+diff --git a/xbmc/cores/VideoPlayer/VsyncPhase.h b/xbmc/cores/VideoPlayer/VsyncPhase.h
+--- a/xbmc/cores/VideoPlayer/VsyncPhase.h
++++ b/xbmc/cores/VideoPlayer/VsyncPhase.h
+@@ -0,6 +0,10 @@
+   //! As GetVsyncPhaseId(), with `shift` the sum of all phase shifts, marked as followed,
+   //! and the phase period, 0 without a phase or while the speed is adjusted
+   int FollowVsyncPhase(double& shift, double& period);
++  //! Asks the audio to book the phase shifts it has not followed, if there are any
++  void CommitVsyncShift();
++  //! Whether a commit asked for since the audio last followed is still owed, once
++  bool TakeVsyncShiftCommit();
+ 
+ private:
+   friend class CDVDClock;
+@@ -0,4 +0,5 @@
+   // the sum of all phase shifts, and its value when the audio last followed it
+   double m_shift{0.0};
+   double m_shiftFollowed{0.0};
++  bool m_shiftCommit{false};
+ };
+diff --git a/xbmc/dialogs/GUIDialogSlider.cpp b/xbmc/dialogs/GUIDialogSlider.cpp
+--- a/xbmc/dialogs/GUIDialogSlider.cpp
++++ b/xbmc/dialogs/GUIDialogSlider.cpp
+@@ -0,6 +0,8 @@
+     }
+     break;
+   case GUI_MSG_WINDOW_DEINIT:
++    if (m_callback)
++      m_callback->OnSliderClose(m_callbackData);
+     m_callback = NULL;
+     m_callbackData = NULL;
+     break;
+diff --git a/xbmc/guilib/ISliderCallback.h b/xbmc/guilib/ISliderCallback.h
+--- a/xbmc/guilib/ISliderCallback.h
++++ b/xbmc/guilib/ISliderCallback.h
+@@ -0,4 +0,11 @@
+    \param slider pointer to the slider control
+    */
+   virtual void OnSliderChange(void *data, CGUISliderControl *slider) = 0;
++
++  /*!
++   \brief Callback function called when the slider dialog closes
++
++   \param data pointer of callbackData
++   */
++  virtual void OnSliderClose(void* data) {}
+ };
+diff --git a/xbmc/interfaces/json-rpc/PlayerOperations.cpp b/xbmc/interfaces/json-rpc/PlayerOperations.cpp
+--- a/xbmc/interfaces/json-rpc/PlayerOperations.cpp
++++ b/xbmc/interfaces/json-rpc/PlayerOperations.cpp
+@@ -0,6 +0,7 @@
+           offset = -videoAudioDelayRange;
+ 
+         appPlayer->SetAVDelay(offset);
++        appPlayer->CommitAVDelay();
+       }
+       else if (parameterObject["offset"].isString())
+       {
+@@ -0,6 +0,7 @@
+             vs.m_AudioDelay = -videoAudioDelayRange;
+           appPlayer->SetAVDelay(vs.m_AudioDelay);
+         }
++        appPlayer->CommitAVDelay();
+       }
+       else
+         return InvalidParams;
+diff --git a/xbmc/video/PlayerController.cpp b/xbmc/video/PlayerController.cpp
+--- a/xbmc/video/PlayerController.cpp
++++ b/xbmc/video/PlayerController.cpp
+@@ -0,6 +0,15 @@
+ using namespace KODI;
+ using namespace UTILS;
+ 
++namespace
++{
++bool IsAudioDelayAction(int action)
++{
++  return action == ACTION_AUDIO_DELAY || action == ACTION_AUDIO_DELAY_MIN ||
++         action == ACTION_AUDIO_DELAY_PLUS;
++}
++} // namespace
++
+ CPlayerController::CPlayerController()
+ {
+   MOVING_SPEED::EventCfg eventCfg{100.0f, 300.0f, 200};
+@@ -0,6 +0,8 @@
+         vs.m_AudioDelay -= videoAudioDelayStep;
+         if (vs.m_AudioDelay < -videoAudioDelayRange)
+           vs.m_AudioDelay = -videoAudioDelayRange;
++        if (vs.m_AudioDelay != appPlayer->GetVideoSettings().m_AudioDelay)
++          m_audioDelayChanged = true;
+         appPlayer->SetAVDelay(vs.m_AudioDelay);
+ 
+         ShowSlider(action.GetID(), 297, appPlayer->GetVideoSettings().m_AudioDelay,
+@@ -0,6 +0,8 @@
+         vs.m_AudioDelay += videoAudioDelayStep;
+         if (vs.m_AudioDelay > videoAudioDelayRange)
+           vs.m_AudioDelay = videoAudioDelayRange;
++        if (vs.m_AudioDelay != appPlayer->GetVideoSettings().m_AudioDelay)
++          m_audioDelayChanged = true;
+         appPlayer->SetAVDelay(vs.m_AudioDelay);
+ 
+         ShowSlider(action.GetID(), 297, appPlayer->GetVideoSettings().m_AudioDelay,
+@@ -0,6 +0,9 @@
+ 
+ void CPlayerController::ShowSlider(int action, int label, float value, float min, float delta, float max, bool modal)
+ {
++  // the open dialog takes the new slider without a close, which ends the change of the old one
++  if (IsAudioDelayAction(action) != IsAudioDelayAction(m_sliderAction))
++    OnSliderClose(nullptr);
+   m_sliderAction = action;
+   if (modal)
+     CGUIDialogSlider::ShowAndGetInput(
+@@ -0,6 +0,8 @@
+   {
+     if (m_sliderAction == ACTION_AUDIO_DELAY)
+     {
++      if (slider->GetFloatValue() != appPlayer->GetVideoSettings().m_AudioDelay)
++        m_audioDelayChanged = true;
+       appPlayer->SetAVDelay(slider->GetFloatValue());
+     }
+     else if (m_sliderAction == ACTION_SUBTITLE_DELAY)
+@@ -0,3 +0,15 @@
+     }
+   }
+ }
++
++void CPlayerController::OnSliderClose(void* data)
++{
++  auto& components = CServiceBroker::GetAppComponents();
++  const auto appPlayer = components.GetComponent<CApplicationPlayer>();
++
++  if (IsAudioDelayAction(m_sliderAction) && m_audioDelayChanged)
++  {
++    m_audioDelayChanged = false;
++    appPlayer->CommitAVDelay();
++  }
++}
+diff --git a/xbmc/video/PlayerController.h b/xbmc/video/PlayerController.h
+--- a/xbmc/video/PlayerController.h
++++ b/xbmc/video/PlayerController.h
+@@ -0,6 +0,11 @@
+    */
+   void OnSliderChange(void *data, CGUISliderControl *slider) override;
+ 
++  /*! \brief Callback from the slider dialog when it closes.
++   \sa CGUIDialogSlider
++   */
++  void OnSliderClose(void* data) override;
++
+ protected:
+   CPlayerController();
+   CPlayerController(const CPlayerController&) = delete;
+@@ -0,5 +0,6 @@
+   bool NextAudioStream();
+ 
+   int m_sliderAction = 0; ///< \brief set to the action id for a slider being displayed \sa ShowSlider
++  bool m_audioDelayChanged{false};
+   KODI::UTILS::MOVING_SPEED::CMovingSpeed m_movingSpeed;
+ };
+diff --git a/xbmc/video/dialogs/GUIDialogAudioSettings.cpp b/xbmc/video/dialogs/GUIDialogAudioSettings.cpp
+--- a/xbmc/video/dialogs/GUIDialogAudioSettings.cpp
++++ b/xbmc/video/dialogs/GUIDialogAudioSettings.cpp
+@@ -0,6 +0,19 @@
+   CGUIDialogSettingsManualBase::FrameMove();
+ }
+ 
++void CGUIDialogAudioSettings::OnDeinitWindow(int nextWindowID)
++{
++  if (m_audioDelayChanged)
++  {
++    auto& components = CServiceBroker::GetAppComponents();
++    const auto appPlayer = components.GetComponent<CApplicationPlayer>();
++    appPlayer->CommitAVDelay();
++    m_audioDelayChanged = false;
++  }
++
++  CGUIDialogSettingsManualBase::OnDeinitWindow(nextWindowID);
++}
++
+ std::string CGUIDialogAudioSettings::FormatDelay(float value, float interval)
+ {
+   if (fabs(value) < 0.5f * interval)
+@@ -0,6 +0,8 @@
+   else if (settingId == SETTING_AUDIO_DELAY)
+   {
+     float value = static_cast<float>(std::static_pointer_cast<const CSettingNumber>(setting)->GetValue());
++    if (value != appPlayer->GetVideoSettings().m_AudioDelay)
++      m_audioDelayChanged = true;
+     appPlayer->SetAVDelay(value);
+   }
+   else if (settingId == SETTING_AUDIO_STREAM)
+diff --git a/xbmc/video/dialogs/GUIDialogAudioSettings.h b/xbmc/video/dialogs/GUIDialogAudioSettings.h
+--- a/xbmc/video/dialogs/GUIDialogAudioSettings.h
++++ b/xbmc/video/dialogs/GUIDialogAudioSettings.h
+@@ -0,6 +0,7 @@
+ 
+   // specialization of CGUIWindow
+   void FrameMove() override;
++  void OnDeinitWindow(int nextWindowID) override;
+ 
+   static std::string FormatDelay(float value, float interval);
+   static std::string FormatDecibel(float value);
+@@ -0,6 +0,7 @@
+   float m_volume;
+   int m_audioStream;
+   bool m_passthrough = false;
++  bool m_audioDelayChanged{false};
+ 
+   std::vector<IPlayerAudioCaps> m_audioCaps;
+ 

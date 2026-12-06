@@ -3,9 +3,9 @@ From: matthane <matthan.evans@icloud.com>
 Date: Sun, 8 Nov 2026 13:46:54 -0600
 Subject: [PATCH] ActiveAE: drain the sink only while a stream tail plays
 
-A lost display and a sink reopen both drained the old sink first. On
-an HDMI sink that held a mode change or a start back by about 200 ms
-on ALSA while keep-alive silence or a muted start played out. Only the
+A lost display and a sink reopen drained any audio the engine had
+written to the old sink, such as a muted start. On an HDMI sink that
+held a mode change or a start back by about 200 ms on ALSA. Only the
 tail of a stream that just ended needs to play out.
 ---
  .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 23 ++++++++++++++++---
@@ -51,7 +51,7 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/A
    config.stats = &m_stats;
    config.device = (m_sinkRequestFormat.m_dataFormat == AE_FMT_RAW) ? &m_settings.passthroughdevice :
                                                                       &m_settings.device;
-+  // drain only while the device still plays the tail of a stream
++  // the sink drains only audio the engine wrote, and only while it is the tail of a stream
 +  config.drain = !m_streamTailEnd.IsTimePast();
    config.streaming = !m_streams.empty() || HoldsFormat();
    config.fill = config.streaming;
@@ -146,9 +146,9 @@ diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp b/xbmc/cor
  
 -  CloseSink();
 +  CloseSink(drain);
+   m_audioWritten = false;
  
    // get the display name of the device
-   GetDeviceFriendlyName(dev.name);
 diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.h
 --- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.h
 +++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.h

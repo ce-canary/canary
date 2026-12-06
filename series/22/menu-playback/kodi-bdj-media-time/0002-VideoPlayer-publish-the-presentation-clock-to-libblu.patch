@@ -9,13 +9,13 @@ disc programs that time graphics or jumps on it run ahead of the
 picture on screen.
 ---
  cmake/modules/FindBluray.cmake                |  1 +
- .../DVDInputStreams/DVDInputStreamBluray.cpp  | 14 ++++
+ .../DVDInputStreams/DVDInputStreamBluray.cpp  | 15 +++++
  .../DVDInputStreams/DVDInputStreamBluray.h    |  6 ++
  xbmc/cores/VideoPlayer/VideoPlayer.cpp        | 67 ++++++++++++++++---
  xbmc/cores/VideoPlayer/VideoPlayer.h          |  2 +
- .../VideoRenderers/RenderManager.cpp          |  3 +-
- .../VideoRenderers/RenderManager.h            |  3 +-
- 7 files changed, 86 insertions(+), 10 deletions(-)
+ .../VideoRenderers/RenderManager.cpp          |  2 +-
+ .../VideoRenderers/RenderManager.h            |  4 +-
+ 7 files changed, 87 insertions(+), 10 deletions(-)
 
 diff --git a/cmake/modules/FindBluray.cmake b/cmake/modules/FindBluray.cmake
 --- a/cmake/modules/FindBluray.cmake
@@ -31,6 +31,14 @@ diff --git a/cmake/modules/FindBluray.cmake b/cmake/modules/FindBluray.cmake
 diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
 --- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
+@@ -0,6 +0,7 @@
+ 
+ #include <algorithm>
+ #include <chrono>
++#include <cmath>
+ #include <cstring>
+ #include <iterator>
+ #include <limits>
 @@ -0,6 +0,20 @@
    ReportPresented(titleTime);
  }
@@ -99,7 +107,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +  return m_videoDrained && !m_VideoPlayerVideo->HasData() && m_VideoPlayerVideo->IsEOS();
 +}
 +
- // the clock time of the picture on screen, the clock while no video is open
+ // the clock time of the picture on screen, the vsync-adjusted clock while no video is open
  double CVideoPlayer::GetPictureClock()
  {
 @@ -0,11 +0,7 @@
@@ -146,7 +154,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +  }
 +
 +  const auto itemEnd = GetBlurayItemEnd();
-+  double time = m_clock.GetClock();
++  double time = m_clock.GetClockWithVsyncAdjust();
 +  double speed = m_clock.IsPaused() ? 0.0 : m_clock.GetClockSpeed();
 +  if (m_CurrentVideo.id >= 0)
 +  {
@@ -190,20 +198,19 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.h b/xbmc/cores/VideoPlayer/Video
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
-@@ -0,7 +0,8 @@
+@@ -0,7 +0,7 @@
  {
    std::unique_lock lock(m_presentlock);
  
--  return {m_dvdClock.GetClock() - DVD_MSEC_TO_TIME(m_appliedVideoDelay)};
-+  return {m_dvdClock.GetClock() - DVD_MSEC_TO_TIME(m_appliedVideoDelay),
-+          GetNextPictureSource() >= 0};
+-  return {GetVideoDelayedClock()};
++  return {GetVideoDelayedClock(), GetNextPictureSource() >= 0};
  }
  
  double CRenderManager::GetPresentedPts()
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
-@@ -0,11 +0,12 @@
+@@ -0,11 +0,13 @@
    struct OnScreenClock
    {
      double clock{DVD_NOPTS_VALUE};
@@ -211,9 +218,10 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/
    };
  
    /**
-    * The clock time of the picture on screen: the clock without the release lead, with the video
--   * delay
-+   * delay; and whether a picture is released or queued to follow the one on the plane
+    * The clock time of the picture on screen: the vsync-adjusted clock without the release lead,
+-   * with the video delay
++   * with the video delay; and whether a picture is released or queued to follow the one on the
++   * plane
     */
    OnScreenClock GetOnScreenClock();
  

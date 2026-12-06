@@ -1,0 +1,523 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sat, 31 Oct 2026 23:53:38 -0500
+Subject: [PATCH] VideoPlayer: start the clock with the release lead
+
+The video start delay is a 100 ms placeholder, and an interlaced start
+on Amlogic moved its start timestamp by a fixed 12 fields. Behind the
+vsync presenter a picture reaches the screen two vsyncs after release,
+in the display mode a start often switches to. The clock did not start
+with the first picture on screen.
+---
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  |  2 +
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.h    |  2 +
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.cpp  |  4 +-
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.h    |  5 +-
+ xbmc/cores/VideoPlayer/VideoPlayer.cpp        | 34 ++++++--
+ xbmc/cores/VideoPlayer/VideoPlayer.h          |  1 +
+ xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp   | 23 +----
+ .../VideoPlayer/VideoRenderers/BaseRenderer.h |  3 +
+ .../HwDecRender/RendererAML.cpp               |  8 +-
+ .../VideoRenderers/HwDecRender/RendererAML.h  |  1 +
+ .../VideoRenderers/RenderManager.cpp          | 83 +++++++++++++++----
+ .../VideoRenderers/RenderManager.h            | 22 ++++-
+ 12 files changed, 138 insertions(+), 50 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+@@ -0,6 +0,8 @@
+   			static_cast<double>(m_cur_pts) /  DVD_TIME_BASE, vbuf.index);
+ 
+     m_bufferIndex = vbuf.index;
++    // a kernel that does not report the field leaves V4L2_FIELD_ANY
++    m_progressive = vbuf.field == V4L2_FIELD_NONE;
+ 
+     // the deinterlacer passes fields through in a trick mode
+     const bool deinterlaced = (vbuf.field == V4L2_FIELD_TOP || vbuf.field == V4L2_FIELD_BOTTOM) &&
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
+@@ -0,6 +0,7 @@
+   void          SetVideoRate(int videoRate);
+   uint64_t      GetOMXPts() const { return m_cur_pts; }
+   uint32_t      GetBufferIndex() const { return m_bufferIndex; };
++  bool          IsProgressive() const { return m_progressive; }
+   float         GetBufferLevel(int new_chunk, int &data_len, int &free_len, int &size);
+   static float  OMXPtsToSeconds(int omxpts);
+   static int    OMXDurationToNs(int duration);
+@@ -0,6 +0,7 @@
+   uint64_t         m_cur_pts;
+   uint64_t         m_last_pts;
+   uint32_t         m_bufferIndex;
++  bool             m_progressive{false};
+ 
+   CRect            m_dst_rect;
+   CRect            m_display_rect;
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+@@ -0,8 +0,8 @@
+     m_metadataSequencer.Consume(pVideoPicture->pts, m_frameMeta);
+     pVideoPicture->videoBuffer = m_videoBufferPool->Get();
+     static_cast<CAMLVideoBuffer*>(pVideoPicture->videoBuffer)->Set(this, m_Codec,
+-     m_Codec->GetOMXPts(), m_Codec->GetAmlDuration(), m_Codec->GetBufferIndex(), m_metadataToken,
+-     m_frameMeta, m_sdrWhite, m_sdrGamma);;
++     m_Codec->GetOMXPts(), m_Codec->GetAmlDuration(), m_Codec->GetBufferIndex(),
++     m_Codec->IsProgressive(), m_metadataToken, m_frameMeta, m_sdrWhite, m_sdrGamma);;
+   }
+ 
+   // check for mpeg2 aspect ratio changes
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
+@@ -0,13 +0,15 @@
+ public:
+   CAMLVideoBuffer(int id) : CVideoBuffer(id) {};
+   void Set(CDVDVideoCodecAmlogic *codec, std::shared_ptr<CAMLCodec> amlcodec, uint64_t omxPts, int amlDuration, uint32_t bufferIndex,
+-           uint32_t metadataToken, AMLFrameMetadataPtr metadata, float sdrWhite, float sdrGamma)
++           bool progressive, uint32_t metadataToken, AMLFrameMetadataPtr metadata, float sdrWhite,
++           float sdrGamma)
+   {
+     m_codec = codec;
+     m_amlCodec = amlcodec;
+     m_omxPts = omxPts;
+     m_amlDuration = amlDuration;
+     m_bufferIndex = bufferIndex;
++    m_progressive = progressive;
+     m_metadataToken = metadataToken;
+     m_metadata = std::move(metadata);
+     m_sdrWhite = sdrWhite;
+@@ -0,6 +0,7 @@
+   uint64_t m_omxPts;
+   int m_amlDuration;
+   uint32_t m_bufferIndex;
++  bool m_progressive{false};
+   uint32_t m_metadataToken{0};
+   AMLFrameMetadataPtr m_metadata;
+   float m_sdrWhite{0.0f};
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+--- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+@@ -0,6 +0,7 @@
+ void CVideoPlayer::OnStartup()
+ {
+   m_syncStartPtsWait.reset();
++  m_startHeldForLead = false;
+   m_CurrentVideo.Clear();
+   m_CurrentAudio.Clear();
+   m_CurrentSubtitle.Clear();
+@@ -0,6 +0,13 @@
+         continue;
+       }
+ 
++      // a start held for the release lead keeps its queues; the hold ends on its own events
++      if (m_startHeldForLead)
++      {
++        CThread::Sleep(10ms);
++        continue;
++      }
++
+       // if there is another stream available, reopen demuxer
+       CDVDInputStream::ENextStream next = m_pInputStream->NextStream();
+       if(next == CDVDInputStream::NEXTSTREAM_OPEN)
+@@ -0,8 +0,14 @@
+     const bool syncVideo = m_CurrentVideo.syncState == IDVDStreamPlayer::SYNC_WAITSYNC &&
+                            (m_CurrentVideo.avsync == CCurrentStream::AV_SYNC_CONT ||
+                             m_CurrentAudio.syncState == IDVDStreamPlayer::SYNC_INSYNC);
+-    const bool deferNoPts = ShouldDeferSync(video && audio && !syncAudio && !syncVideo,
+-                                            std::chrono::steady_clock::now());
++    const bool ready = video && audio && !syncAudio && !syncVideo;
++    const bool deferNoPts = ShouldDeferSync(ready, std::chrono::steady_clock::now());
++    // the clock waits until the release lead holds for the display mode video starts on
++    const bool videoStart = ready && m_CurrentVideo.starttime != DVD_NOPTS_VALUE &&
++                            m_CurrentVideo.packets > 0 && m_playSpeed != DVD_PLAYSPEED_PAUSE;
++    const std::optional<double> releaseLead =
++        videoStart ? m_renderManager.GetReleaseLead() : std::nullopt;
++    m_startHeldForLead = videoStart && !releaseLead;
+ 
+     if (syncAudio)
+     {
+@@ -0,7 +0,7 @@
+           std::make_shared<CDVDMsgDouble>(CDVDMsg::GENERAL_RESYNC, m_clock.GetClock()), 1);
+       m_seekStart = false;
+     }
+-    else if (video && audio && !deferNoPts)
++    else if (video && audio && !deferNoPts && !m_startHeldForLead)
+     {
+       double clock = 0;
+       if (m_CurrentAudio.syncState == IDVDStreamPlayer::SYNC_WAITSYNC)
+@@ -0,9 +0,9 @@
+ 
+         if (m_CurrentVideo.starttime != DVD_NOPTS_VALUE && (m_CurrentVideo.packets > 0))
+         {
+-          if (m_CurrentVideo.starttime - m_CurrentVideo.cachetotal < clock)
++          if (m_CurrentVideo.starttime - DVD_MSEC_TO_TIME(*releaseLead) < clock)
+           {
+-            clock = m_CurrentVideo.starttime - m_CurrentVideo.cachetotal;
++            clock = m_CurrentVideo.starttime - DVD_MSEC_TO_TIME(*releaseLead);
+           }
+           else if (m_CurrentVideo.starttime > m_CurrentAudio.starttime &&
+                    !m_pInputStream->IsRealtime())
+@@ -0,16 +0,16 @@
+             const int audioLevel = m_VideoPlayerAudio->GetLevel();
+             const double audioTimeMs = m_messageQueueTimeSize * 1000.0 * audioLevel / 100.0;
+             const double maxAudioTime = clock + DVD_MSEC_TO_TIME(audioTimeMs);
+-            if ((m_CurrentVideo.starttime - m_CurrentVideo.cachetotal) > maxAudioTime)
++            if ((m_CurrentVideo.starttime - DVD_MSEC_TO_TIME(*releaseLead)) > maxAudioTime)
+               clock = maxAudioTime;
+             else
+-              clock = m_CurrentVideo.starttime - m_CurrentVideo.cachetotal;
++              clock = m_CurrentVideo.starttime - DVD_MSEC_TO_TIME(*releaseLead);
+           }
+         }
+       }
+       else if (m_CurrentVideo.starttime != DVD_NOPTS_VALUE && m_CurrentVideo.packets > 0)
+       {
+-        clock = m_CurrentVideo.starttime - m_CurrentVideo.cachetotal;
++        clock = m_CurrentVideo.starttime - DVD_MSEC_TO_TIME(*releaseLead);
+       }
+ 
+       m_syncStartPtsWait.reset();
+@@ -0,7 +0,10 @@
+     }
+   }
+   else
++  {
+     m_syncStartPtsWait.reset();
++    m_startHeldForLead = false;
++  }
+ 
+   // handle ff/rw
+   if (m_playSpeed != DVD_PLAYSPEED_NORMAL && m_playSpeed != DVD_PLAYSPEED_PAUSE)
+@@ -0,6 +0,7 @@
+ void CVideoPlayer::FlushBuffers(double pts, bool accurate, bool sync)
+ {
+   m_syncStartPtsWait.reset();
++  m_startHeldForLead = false;
+   m_seekStart = false;
+   CLog::Log(LOGDEBUG, "CVideoPlayer::FlushBuffers - flushing buffers");
+ 
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.h b/xbmc/cores/VideoPlayer/VideoPlayer.h
+--- a/xbmc/cores/VideoPlayer/VideoPlayer.h
++++ b/xbmc/cores/VideoPlayer/VideoPlayer.h
+@@ -0,6 +0,7 @@
+   bool m_seekStart{false};
+ 
+   std::optional<std::chrono::steady_clock::time_point> m_syncWait;
++  bool m_startHeldForLead{false};
+ 
+   CEdl m_Edl;
+   bool m_SkipCommercials;
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp b/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
+--- a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
+@@ -0,27 +0,8 @@
+       msg.cachetime = DVD_MSEC_TO_TIME(50); //! @todo implement
+       msg.cachetotal = DVD_MSEC_TO_TIME(100); //! @todo implement
+ 
+-      // Amlogic hardware deinterlace pipeline latency compensation.
+-      // When interlaced content is decoded by AML hardware, the VFM pipeline
+-      // includes a deinterlace module (di0) that buffers multiple fields before
+-      // producing output (buffer_keep_count=3, start_frame_drop=2, plus post-
+-      // processing). Kodi captures PTS via V4L2 DQBUF *before* the DI stage,
+-      // so the frame appears on screen ~240ms later than Kodi's sync expects.
+-      // Shift the video start timestamp forward to delay audio accordingly.
+-      double diCompensation = 0;
+-      if (m_processInfo.GetVideoInterlaced() && m_processInfo.IsVideoHwDecoder() &&
+-          CSysfsPath{"/sys/class/deinterlace/di0/frame_format"}.Exists())
+-      {
+-        constexpr int DI_PIPELINE_FIELDS = 12;
+-        diCompensation = DI_PIPELINE_FIELDS * DVD_TIME_BASE / m_fFrameRate;
+-        CLog::Log(LOGDEBUG, "CVideoPlayerVideo - DI pipeline latency compensation: "
+-                  "{:.0f}ms ({} fields at {:.1f}Hz)",
+-                  diCompensation / (DVD_TIME_BASE / 1000), DI_PIPELINE_FIELDS, m_fFrameRate);
+-      }
+-
+-      msg.timestamp = hasTimestamp
+-                          ? (m_picture.pts + m_renderManager.GetDelay() * 1000 + diCompensation)
+-                          : DVD_NOPTS_VALUE;
++      msg.timestamp =
++          hasTimestamp ? (m_picture.pts + m_renderManager.GetDelay() * 1000) : DVD_NOPTS_VALUE;
+       m_messageParent.Put(std::make_shared<CDVDMsgType<SStartMsg>>(CDVDMsg::PLAYER_STARTED, msg));
+     }
+ 
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h b/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
+@@ -0,6 +0,9 @@
+   //! Milliseconds a stage after the release (a deinterlacer) holds the frame before the one at
+   //! `index` until that one is released, known for the next frame to queue and the last queued
+   virtual double GetPresentHold(int index) const { return 0.0; }
++  //! True if the decoder reported the frame at `index` as a progressive frame, false for a field
++  //! or a frame with no field reported
++  virtual bool IsProgressiveFrame(int index) const { return false; }
+   // Render info, can be called before configure
+   virtual CRenderInfo GetRenderInfo() { return CRenderInfo(); }
+   virtual void Update() = 0;
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
+@@ -0,6 +0,12 @@
+   return codec ? codec->GetPresentHold(amli->m_bufferIndex) : 0.0;
+ }
+ 
++bool CRendererAML::IsProgressiveFrame(int index) const
++{
++  CAMLVideoBuffer* amli = dynamic_cast<CAMLVideoBuffer*>(m_buffers[index].videoBuffer);
++  return amli && amli->m_progressive;
++}
++
+ bool CRendererAML::PresentFrame(int index)
+ {
+   // the first frame after a reset is queued as a drop on live stream and never shows
+@@ -0,5 +0,5 @@
+ 
+   std::lock_guard<std::mutex> lock(m_pendingGeometryLock);
+   m_pendingGeometry.swap(codec);
+-  return true;
++  return !drop;
+ }
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
+@@ -0,6 +0,7 @@
+   virtual void WakeVsyncPresent() override;
+   virtual int GetPresentLatency() const override;
+   virtual double GetPresentHold(int index) const override;
++  virtual bool IsProgressiveFrame(int index) const override;
+ 
+   // Feature support
+   virtual bool Supports(ESCALINGMETHOD method) const override { return false; };
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+@@ -0,6 +0,12 @@
+ 
+ using namespace std::chrono_literals;
+ 
++namespace
++{
++// the video start delay the player assumes for a renderer that cannot report its release lead
++constexpr double UNKNOWN_RELEASE_LEAD_MS = 100.0;
++} // namespace
++
+ class CRenderManager::CPresentThread : public CThread
+ {
+ public:
+@@ -0,6 +0,8 @@
+     m_queued.clear();
+     m_discard.clear();
+     m_free.clear();
++    m_startSource = -1;
++    m_startShowsAlone = false;
+     m_presentsource = -1;
+     m_presentsourcePast = -1;
+     m_guiPresentSource = -1;
+@@ -0,8 +0,11 @@
+ 
+   if (m_presentstep == PRESENT_FRAME)
+   {
++    const bool presented = m_pRenderer->PresentFrame(m_presentsource);
++    if (presented && m_presentsource == m_startSource)
++      m_startShowsAlone = m_pRenderer->IsProgressiveFrame(m_presentsource);
+     // no new picture, or nothing shown yet: pair at once
+-    if (!m_pRenderer->PresentFrame(m_presentsource) || m_planeSource == -1)
++    if (!presented || m_planeSource == -1)
+       m_planeSource = m_presentsource;
+     m_presentstep = m_queued.empty() ? PRESENT_IDLE : PRESENT_READY;
+   }
+@@ -0,6 +0,8 @@
+         m_queued.clear();
+         m_discard.clear();
+         m_free.clear();
++        m_startSource = -1;
++        m_startShowsAlone = false;
+         m_presentsource = -1;
+         m_presentsourcePast = -1;
+         m_guiPresentSource = -1;
+@@ -0,8 +0,6 @@
+   {
+     if (CServiceBroker::GetWinSystem()->GetGfxContext().IsFullScreenVideo() && CServiceBroker::GetWinSystem()->GetGfxContext().IsFullScreenRoot())
+     {
+-      auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now() - m_videostarted);
+-
+       if (m_amdv_wait_delay == -1)
+         return;
+ 
+@@ -0,8 +0,7 @@
+         m_amdv_wait_delay--;
+         return;
+       }
+-      else if (!CServiceBroker::GetDataCacheCore().IsVideoHwDecoder() || aml_video_started() ||
+-               elapsed > std::chrono::seconds(m_render_timeout))
++      else if (IsSwitchGateOpen())
+       {
+         const RenderStereoMode user_stereo_mode =
+           CServiceBroker::GetGUI()->GetStereoscopicsManager().GetStereoModeByUser();
+@@ -0,6 +0,12 @@
+   }
+ }
+ 
++bool CRenderManager::IsSwitchGateOpen() const
++{
++  return !CServiceBroker::GetDataCacheCore().IsVideoHwDecoder() || aml_video_started() ||
++         std::chrono::system_clock::now() - m_videostarted > std::chrono::seconds(m_render_timeout);
++}
++
+ void CRenderManager::TriggerUpdateResolution(float fps, int width, int height, std::string &stereomode)
+ {
+   if (width)
+@@ -0,7 +0,10 @@
+     m_picture.iHeight = height;
+     m_picture.stereoMode = stereomode;
+   }
+-  m_videostarted = std::chrono::system_clock::now();
++  {
++    std::unique_lock lock(m_statelock);
++    m_videostarted = std::chrono::system_clock::now();
++  }
+   m_bTriggerUpdateResolution = true;
+ }
+ 
+@@ -0,6 +0,8 @@
+ 
+   if (wait)
+   {
++    m_startSource = index;
++    m_startShowsAlone = false;
+     m_forceNext = true;
+     XbmcThreads::EndTime<> endtime(200ms);
+     while (m_presentstep == PRESENT_READY)
+@@ -0,17 +0,8 @@
+       1.0 / static_cast<double>(CServiceBroker::GetWinSystem()->GetGfxContext().GetFPS()) *
+       DVD_TIME_BASE;
+ 
+-  const int presentLatency = m_pRenderer->GetPresentLatency();
+-  const double displayLatency =
+-      presentLatency >= 0
+-          ? presentLatency * 1000.0 / m_displayFps + m_pRenderer->GetPresentHold(m_queued.front())
+-          : static_cast<double>(
+-                CServiceBroker::GetWinSystem()->GetGfxContext().GetDisplayLatency());
+-
+   m_displayLatency = DVD_MSEC_TO_TIME(
+-      m_latencyTweak +
+-      displayLatency -
+-      m_videoDelay -
++      CalcReleaseLead(m_queued.front()) - m_videoDelay -
+       static_cast<double>(CServiceBroker::GetWinSystem()->GetFrameLatencyAdjustment()));
+ 
+   // While the clock is paused, frameOnScreen does not advance, so adding the display
+@@ -0,10 +0,49 @@
+   }
+ }
+ 
++double CRenderManager::CalcReleaseLead(int index)
++{
++  const int presentLatency = m_pRenderer->GetPresentLatency();
++  const double displayLatency =
++      presentLatency >= 0
++          ? presentLatency * 1000.0 / m_displayFps + m_pRenderer->GetPresentHold(index)
++          : static_cast<double>(
++                CServiceBroker::GetWinSystem()->GetGfxContext().GetDisplayLatency());
++
++  return m_latencyTweak + displayLatency;
++}
++
++std::optional<double> CRenderManager::GetReleaseLead()
++{
++  std::unique_lock lock(m_statelock);
++
++  if (m_renderState != STATE_CONFIGURED || !m_pRenderer || m_pRenderer->GetPresentLatency() < 0)
++    return UNKNOWN_RELEASE_LEAD_MS;
++
++  // no lead until the display mode of a pending refresh switch is applied. A start picture the
++  // kernel took and reported as a frame opens the switch's gate by itself; any other start
++  // switches after the pictures the clock releases
++  const CGraphicContext& gfx = CServiceBroker::GetWinSystem()->GetGfxContext();
++  const bool switchPending =
++      m_bTriggerUpdateResolution && gfx.IsFullScreenVideo() && gfx.IsFullScreenRoot() &&
++      m_fps > 0.0f &&
++      CServiceBroker::GetSettingsComponent()->GetSettings()->GetInt(
++          CSettings::SETTING_VIDEOPLAYER_ADJUSTREFRESHRATE) != ADJUST_REFRESHRATE_OFF;
++  const bool gateOpen = switchPending && IsSwitchGateOpen();
++
++  std::unique_lock lock2(m_presentlock);
++  if ((switchPending && (m_startShowsAlone || gateOpen)) || m_switching || m_displayFpsStale)
++    return {};
++
++  return CalcReleaseLead(m_startSource);
++}
++
+ void CRenderManager::DiscardBuffer()
+ {
+   std::unique_lock lock2(m_presentlock);
+ 
++  m_startSource = -1;
++  m_startShowsAlone = false;
+   while(!m_queued.empty())
+   {
+     m_discard.push_back(m_queued.front());
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+@@ -0,6 +0,7 @@
+ #include <list>
+ #include <memory>
+ #include <mutex>
++#include <optional>
+ 
+ #include "PlatformDefs.h"
+ 
+@@ -0,6 +0,14 @@
+    */
+   double GetDisplayLatency() const { return m_displayLatency; }
+ 
++  /**
++   * The time in ms from the release of the start picture to its scan-out, without the video
++   * delay; 100 until a renderer is configured or when it does not know its present latency,
++   * empty while a refresh switch is pending that can apply before the clock starts, or the
++   * display fps is stale after a display reset
++   */
++  std::optional<double> GetReleaseLead();
++
+   void SetVideoSettings(const CVideoSettings& settings);
+ 
+ protected:
+@@ -0,9 +0,15 @@
+   void ServiceVideoCaptures();
+ 
+   void UpdateLatencyTweak();
++  //! The picture gate of a refresh switch: software decode, or the hardware decoder has started
++  //! its output or timed out since the trigger
++  bool IsSwitchGateOpen() const;
+   //! Render thread: reads the refresh rate of the display mode when the mode changes or is applied
+   //! again
+   void UpdateDisplayFps();
++  //! Release lead in ms of the picture at `index` without the video delay and the per-frame
++  //! adjustment; needs m_pRenderer and m_presentlock
++  double CalcReleaseLead(int index);
+   void CheckEnableClockSync();
+ 
+   //! The vsync thread picks and presents; the render loop draws the frame it last presented
+@@ -0,7 +0,7 @@
+   mutable CCriticalSection m_statelock;
+   CCriticalSection m_presentlock;
+   CCriticalSection m_datalock;
+-  bool m_bTriggerUpdateResolution = false;
++  std::atomic_bool m_bTriggerUpdateResolution{false};
+   bool m_bRenderGUI = true;
+   bool m_renderedDebugOverlay = false;
+   bool m_renderDebug = false;
+@@ -0,6 +0,11 @@
+   bool m_forceNext = false;
+   int m_presentsource = -1;
+   int m_presentsourcePast = -1;
++  //! Under m_presentlock: the start picture a forced pick queued, -1 until a start queues one
++  int m_startSource{-1};
++  //! Under m_presentlock: the vsync presenter handed the start picture to the plane, the renderer
++  //! kept it and the decoder reported it as a progressive frame, which the kernel shows by itself
++  bool m_startShowsAlone{false};
+   XbmcThreads::ConditionVariable m_presentevent;
+   CEvent m_flushEvent;
+   CEvent m_initEvent;

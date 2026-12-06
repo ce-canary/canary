@@ -20,9 +20,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h b/xbmc/cores/V
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
 @@ -0,6 +0,8 @@
-   //! Milliseconds a stage after the release (a deinterlacer) holds the frame before the one at
-   //! `index` until that one is released, known for the next frame to queue and the last queued
-   virtual double GetPresentHold(int index) const { return 0.0; }
+   //! True if the decoder reported the frame at `index` as a progressive frame, false for a field
+   //! or a frame with no field reported
+   virtual bool IsProgressiveFrame(int index) const { return false; }
 +  //! Places the video of a configured stream in the final output mode, before its first frame
 +  virtual void PlaceConfiguredVideo() {}
    // Render info, can be called before configure
@@ -63,9 +63,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h b/x
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
 @@ -0,6 +0,7 @@
-   virtual void WakeVsyncPresent() override;
    virtual int GetPresentLatency() const override;
    virtual double GetPresentHold(int index) const override;
+   virtual bool IsProgressiveFrame(int index) const override;
 +  virtual void PlaceConfiguredVideo() override;
  
    // Feature support
@@ -94,7 +94,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
        // the release lead a waiter reads depends on whether the vsync presenter runs
        m_stateEvent.Set();
 @@ -0,16 +0,20 @@
-   }
+          std::chrono::system_clock::now() - m_videostarted > std::chrono::seconds(m_render_timeout);
  }
  
 -void CRenderManager::SwitchResolution()
@@ -134,5 +134,5 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/
 +  //! false when the switch waits for the user to pick a stereo mode
 +  bool SwitchResolution();
    void UpdateLatencyTweak();
-   //! Render thread: reads the refresh rate of the display mode when the mode changes or is applied
-   //! again
+   //! The picture gate of a refresh switch: software decode, or the hardware decoder has started
+   //! its output or timed out since the trigger

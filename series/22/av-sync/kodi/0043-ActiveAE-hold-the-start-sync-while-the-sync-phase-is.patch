@@ -1,0 +1,326 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 1 Nov 2026 00:02:26 -0500
+Subject: [PATCH] ActiveAE: hold the start sync while the sync phase is pending
+
+After a display reset or a clock move the start sync measures against
+a clock sync phase not yet read on the new clock. It corrects the
+start by that error.
+---
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 128 ++++++++++++------
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.h   |   2 +
+ .../Engines/ActiveAE/ActiveAEStream.h         |   2 +
+ xbmc/cores/AudioEngine/Interfaces/AEStream.h  |   9 +-
+ xbmc/cores/VideoPlayer/AudioSinkAE.cpp        |   9 +-
+ xbmc/cores/VideoPlayer/AudioSinkAE.h          |   2 +-
+ xbmc/cores/VideoPlayer/VsyncPhase.cpp         |   5 +-
+ xbmc/cores/VideoPlayer/VsyncPhase.h           |   4 +-
+ 8 files changed, 109 insertions(+), 52 deletions(-)
+
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+@@ -0,6 +0,19 @@
+       if ((*it)->m_processingBuffers->m_outputSamples.empty())
+         continue;
+ 
++      // a start sync follows the clock sync phase also while it cannot measure, as its hold ends on
++      // the phase, and keeps only measurements taken under the phase read before them
++      if ((*it)->m_syncState == CAESyncInfo::SYNC_MUTE)
++      {
++        double period{0.0};
++        const int syncPhaseId = (*it)->m_pClock->GetSyncPhaseId(period);
++        if (syncPhaseId != (*it)->m_syncPhaseId)
++        {
++          (*it)->m_syncPhaseId = syncPhaseId;
++          (*it)->m_syncError.Flush(100ms);
++        }
++      }
++
+       // a start sync measures only against a running clock, and the silence an idle sink writes
+       // ahead of a start counts from its next buffer report
+       if ((*it)->m_syncState != CAESyncInfo::SYNC_INSYNC &&
+@@ -0,17 +0,18 @@
+ 
+         if (!(*it)->m_processingBuffers->m_outputSamples.empty())
+         {
++          (*it)->m_started = true;
+           CSampleBuffer *tmp = SyncStream(*it);
+           m_stats.UpdateStream(*it);
+           if (tmp)
+           {
+             if (!out)
+               out = tmp;
++            else
++              tmp->Return();
+             continue;
+           }
+ 
+-          (*it)->m_started = true;
+-
+           if (!out)
+           {
+             out = (*it)->m_processingBuffers->m_outputSamples.front();
+@@ -0,6 +0,38 @@
+   }
+ }
+ 
++double CActiveAE::FillSyncPad(CActiveAEStream* stream, CSampleBuffer* buf, double ms)
++{
++  buf->pkt->nb_samples = 0;
++  buf->pkt->pause_burst_ms = 0;
++  if (m_mode == MODE_RAW)
++  {
++    const double frame = stream->m_format.m_streamInfo.GetDuration();
++    // a pause shorter than a frame only before anything was heard
++    if (stream->m_silentSinceSyncStart)
++      buf->pkt->pause_burst_ms = static_cast<int>(std::lround(std::min(ms, frame)));
++    else if (ms > frame / 2)
++      buf->pkt->pause_burst_ms = TakeFramePause(stream, frame);
++    return buf->pkt->pause_burst_ms;
++  }
++
++  const double frames = ms / 1000 * buf->pkt->config.sample_rate;
++  int framesToDelay = buf->pkt->max_nb_samples;
++  if (frames < framesToDelay)
++    framesToDelay = static_cast<int>(std::lround(frames));
++  if (m_mode == MODE_TRANSCODE)
++  {
++    if (framesToDelay > static_cast<int>(m_encoderFormat.m_frames / 2))
++      framesToDelay = m_encoderFormat.m_frames;
++    else
++      framesToDelay = 0;
++  }
++  buf->pkt->nb_samples = framesToDelay;
++  for (int i = 0; i < buf->pkt->planes; i++)
++    memset(buf->pkt->data[i], 0, buf->pkt->linesize);
++  return static_cast<double>(framesToDelay) * 1000 / buf->pkt->config.sample_rate;
++}
++
+ CSampleBuffer* CActiveAE::SyncStream(CActiveAEStream *stream)
+ {
+   CSampleBuffer *ret = NULL;
+@@ -0,6 +0,8 @@
+     stream->m_silentSinceSyncStart = true;
+     const bool seekStart{stream->m_pClock->TakeSeekStart()};
+     stream->m_seekStart = m_mode != MODE_RAW && (seekStart || stream->m_seekStart);
++    double period{0.0};
++    stream->m_syncPhaseId = stream->m_pClock->GetSyncPhaseId(period);
+     stream->m_syncSinkReports = m_stats.GetSinkReports();
+     CLog::Log(LOGDEBUG,"ActiveAE - start sync of audio stream");
+   }
+@@ -0,10 +0,28 @@
+   // measured anyway, so the error is adjusted here.
+   const bool clockFollowsAudio{!stream->m_resampleMode && m_mode != MODE_RAW};
+ 
++  double heldPad{0.0};
+   if (stream->m_syncState == CAESyncInfo::AESyncState::SYNC_MUTE)
+   {
++    // the start sync measures against one published clock sync phase
++    double phasePeriod{0.0};
+     double startError{0.0};
+-    if (stream->m_lateStartHandedOver && !stream->m_drain)
++    const int syncPhaseId = stream->m_pClock->GetSyncPhaseId(phasePeriod);
++    if (syncPhaseId == -1 || syncPhaseId != stream->m_syncPhaseId)
++    {
++      // held audio with a time, not measured late, waits behind silence for the measurement after
++      // the hold; audio without a time can never be measured, so it is muted as late
++      double heldError{INFINITY};
++      if (!stream->m_drain && stream->m_processingBuffers->m_outputSamples.front()->timestamp)
++      {
++        stream->m_syncError.GetSoFar(heldError);
++        heldPad = std::max(heldError, 0.0);
++      }
++      stream->m_syncError.Flush(100ms);
++      CLog::Log(LOGDEBUG, LOGAUDIO, "ActiveAE::SyncStream - start sync held, phase id {:d}",
++                syncPhaseId);
++    }
++    else if (stream->m_lateStartHandedOver && !stream->m_drain)
+     {
+       // a start measures only after the player applied the error handed to it, which it does at
+       // its next packet before it reads again; one it did not read it drops at the mute
+@@ -0,7 +0,7 @@
+       // is skipped after a seek, which sets the clock past queued audio on purpose, and under a
+       // clock sync phase, which a clock move by part of its period would shift
+       if (clockFollowsAudio && !stream->m_seekStart && startError < 0 &&
+-          -startError <= MAX_LATE_START_MS && stream->m_pClock->GetSyncPhasePeriod() == 0)
++          -startError <= MAX_LATE_START_MS && phasePeriod == 0)
+       {
+         stream->m_syncState = CAESyncInfo::AESyncState::SYNC_INSYNC;
+         stream->m_syncError.Flush(1000ms);
+@@ -0,7 +0,18 @@
+   }
+ 
+   if (stream->m_syncState == CAESyncInfo::AESyncState::SYNC_MUTE)
++  {
++    if (heldPad > 0)
++    {
++      ret = m_silenceBuffers->GetFreeBuffer();
++      if (ret && FillSyncPad(stream, ret, heldPad) > 0)
++        return ret;
++      if (ret)
++        ret->Return();
++      ret = nullptr;
++    }
+     MuteSamples(stream, stream->m_processingBuffers->m_outputSamples.front());
++  }
+   else if (stream->m_syncState == CAESyncInfo::AESyncState::SYNC_ADJUST &&
+            stream->m_syncErrorBooked)
+   {
+@@ -0,44 +0,11 @@
+       ret = m_silenceBuffers->GetFreeBuffer();
+       if (ret)
+       {
+-        ret->pkt->nb_samples = 0;
+-        ret->pkt->pause_burst_ms = 0;
+-        int framesToDelay =
+-            static_cast<int>(std::lround(error / 1000 * ret->pkt->config.sample_rate));
+-        if (framesToDelay > ret->pkt->max_nb_samples)
+-          framesToDelay = ret->pkt->max_nb_samples;
+-        if (m_mode == MODE_TRANSCODE)
+-        {
+-          if (framesToDelay > (int) (m_encoderFormat.m_frames / 2))
+-            framesToDelay = m_encoderFormat.m_frames;
+-          else
+-            framesToDelay = 0;
+-        }
+-        ret->pkt->nb_samples = framesToDelay;
+-        if (m_mode == MODE_RAW)
+-        {
+-          ret->pkt->nb_samples = 0;
+-          const double frame = stream->m_format.m_streamInfo.GetDuration();
+-          // a pause shorter than a frame only before anything was heard
+-          if (stream->m_silentSinceSyncStart)
+-            ret->pkt->pause_burst_ms = static_cast<int>(std::lround(std::min(error, frame)));
+-          else if (error > frame / 2)
+-            ret->pkt->pause_burst_ms = TakeFramePause(stream, frame);
+-          stream->m_syncError.Correction(-ret->pkt->pause_burst_ms);
+-          error = std::max(error - ret->pkt->pause_burst_ms, 0.0);
+-        }
+-        else
+-        {
+-          const double delayed =
+-              static_cast<double>(framesToDelay) * 1000 / ret->pkt->config.sample_rate;
+-          stream->m_syncError.Correction(-delayed);
+-          error = std::max(error - delayed, 0.0);
+-          for(int i=0; i<ret->pkt->planes; i++)
+-          {
+-            memset(ret->pkt->data[i], 0, ret->pkt->linesize);
+-          }
+-        }
+-        CLog::Log(LOGDEBUG, LOGAUDIO, "ActiveAE::SyncStream - delay frames:{:d} error {:.0f}ms", framesToDelay, error);
++        const double delayed = FillSyncPad(stream, ret, error);
++        stream->m_syncError.Correction(-delayed);
++        error = std::max(error - delayed, 0.0);
++        CLog::Log(LOGDEBUG, LOGAUDIO, "ActiveAE::SyncStream - delay {:.3f}ms error {:.0f}ms",
++                  delayed, error);
+ 
+         if ((ret->pkt->nb_samples == 0) && (ret->pkt->pause_burst_ms == 0))
+         {
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
+@@ -0,6 +0,8 @@
+   int TakeFramePause(CActiveAEStream* stream, double frame);
+   // silences `buf` in place, in passthrough as a pause of one input frame
+   void MuteSamples(CActiveAEStream* stream, CSampleBuffer* buf);
++  // makes `buf` a pause of about `ms`, returns the ms it holds
++  double FillSyncPad(CActiveAEStream* stream, CSampleBuffer* buf, double ms);
+ 
+   void ResampleSounds();
+   bool ResampleSound(CActiveAESound *sound);
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
+@@ -0,6 +0,8 @@
+   bool m_syncErrorBooked{false};
+   // whether the start of decoded audio follows a seek, until its first measurement
+   bool m_seekStart{false};
++  // the clock sync phase the start sync measures against
++  int m_syncPhaseId{0};
+   // the sink reports counted when the start sync began
+   unsigned int m_syncSinkReports{0};
+ };
+diff --git a/xbmc/cores/AudioEngine/Interfaces/AEStream.h b/xbmc/cores/AudioEngine/Interfaces/AEStream.h
+--- a/xbmc/cores/AudioEngine/Interfaces/AEStream.h
++++ b/xbmc/cores/AudioEngine/Interfaces/AEStream.h
+@@ -0,8 +0,13 @@
+   virtual bool IsClockHeld() { return false; }
+   //! Whether the clock starts after a seek, once per start
+   virtual bool TakeSeekStart() { return false; }
+-  //! Clock moves by whole multiples of the period in ms keep the display sync, 0 if none
+-  virtual double GetSyncPhasePeriod() { return 0.0; }
++  //! 0 without a clock sync phase, -1 while it is pending, else the id of the published phase.
++  //! Clock moves by whole multiples of `period` in ms keep the display sync, 0 if none.
++  virtual int GetSyncPhaseId(double& period)
++  {
++    period = 0.0;
++    return 0;
++  }
+ };
+ 
+ class CAESyncInfo
+diff --git a/xbmc/cores/VideoPlayer/AudioSinkAE.cpp b/xbmc/cores/VideoPlayer/AudioSinkAE.cpp
+--- a/xbmc/cores/VideoPlayer/AudioSinkAE.cpp
++++ b/xbmc/cores/VideoPlayer/AudioSinkAE.cpp
+@@ -0,12 +0,15 @@
+   return m_pClock && m_pClock->IsHeld();
+ }
+ 
+-double CAudioSinkAE::GetSyncPhasePeriod()
++int CAudioSinkAE::GetSyncPhaseId(double& period)
+ {
++  period = 0.0;
+   if (!m_pClock)
+-    return 0.0;
++    return 0;
+ 
+-  return m_pClock->GetVsyncPhase().GetPhasePeriod() / DVD_TIME_BASE * 1000;
++  const int id = m_pClock->GetVsyncPhase().GetVsyncPhaseId(period);
++  period = period / DVD_TIME_BASE * 1000;
++  return id;
+ }
+ 
+ bool CAudioSinkAE::TakeSeekStart()
+diff --git a/xbmc/cores/VideoPlayer/AudioSinkAE.h b/xbmc/cores/VideoPlayer/AudioSinkAE.h
+--- a/xbmc/cores/VideoPlayer/AudioSinkAE.h
++++ b/xbmc/cores/VideoPlayer/AudioSinkAE.h
+@@ -0,7 +0,7 @@
+   bool IsClockPaused() override;
+   bool IsClockHeld() override;
+   bool TakeSeekStart() override;
+-  double GetSyncPhasePeriod() override;
++  int GetSyncPhaseId(double& period) override;
+ 
+   CAEStreamInfo::DataType GetPassthroughStreamType(AVCodecID codecId, int samplerate, int profile);
+ 
+diff --git a/xbmc/cores/VideoPlayer/VsyncPhase.cpp b/xbmc/cores/VideoPlayer/VsyncPhase.cpp
+--- a/xbmc/cores/VideoPlayer/VsyncPhase.cpp
++++ b/xbmc/cores/VideoPlayer/VsyncPhase.cpp
+@@ -0,9 +0,10 @@
+   return m_generation;
+ }
+ 
+-double CVsyncPhase::GetPhasePeriod()
++int CVsyncPhase::GetVsyncPhaseId(double& period)
+ {
+   std::unique_lock lock(m_clock.m_critSection);
+ 
+-  return m_state == State::NONE || m_clock.m_speedAdjust != 0 ? 0.0 : m_phasePeriod;
++  period = m_state == State::NONE || m_clock.m_speedAdjust != 0 ? 0.0 : m_phasePeriod;
++  return GetVsyncPhaseId();
+ }
+diff --git a/xbmc/cores/VideoPlayer/VsyncPhase.h b/xbmc/cores/VideoPlayer/VsyncPhase.h
+--- a/xbmc/cores/VideoPlayer/VsyncPhase.h
++++ b/xbmc/cores/VideoPlayer/VsyncPhase.h
+@@ -0,8 +0,8 @@
+   //! 0 without a phase, -1 while pending or published at an older epoch, else an id that
+   //! changes at a new epoch and after pending or none
+   int GetVsyncPhaseId();
+-  //! The phase period, 0 without a phase or while the speed is adjusted
+-  double GetPhasePeriod();
++  //! As GetVsyncPhaseId(), with the phase period, 0 without a phase or while the speed is adjusted
++  int GetVsyncPhaseId(double& period);
+ 
+ private:
+   friend class CDVDClock;

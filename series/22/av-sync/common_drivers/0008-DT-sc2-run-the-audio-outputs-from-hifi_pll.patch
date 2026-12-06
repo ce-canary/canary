@@ -6,7 +6,7 @@ Subject: [PATCH] DT: sc2: run the audio outputs from hifi_pll
 The sc2 HDMI PCM output runs from an MPLL for both rate families, the
 other outputs for the 44.1 kHz family. The MPLLs run about 20 ppm slow,
 so that audio drifts against video by about 1.2 ms a minute. hifi_pll
-makes both families exactly.
+makes both families within 0.03 ppm.
 ---
  .../boot/dts/amlogic/coreelec_sc2_common.dtsi | 40 ++++++++++++++++++-
  1 file changed, 39 insertions(+), 1 deletion(-)

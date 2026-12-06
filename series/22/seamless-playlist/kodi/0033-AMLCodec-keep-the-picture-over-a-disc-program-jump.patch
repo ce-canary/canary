@@ -99,7 +99,7 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
 @@ -0,7 +0,7 @@
    const bool corePicture = dvEnabled && (dvOutputHold || dvPolicy == AMDV_FORCE_OUTPUT_MODE);
    const bool dvPicture = dvEnabled && dvOutputHold;
-   if (!dropped && (!dvEnabled || corePicture) && !format.interlaced && !format.mvc &&
+   if (!dropped && (!dvEnabled || corePicture) && !format.interlaced && !format.stereo &&
 -      (dvPicture || NextPlays(format)))
 +      (dvPicture || armJump || NextPlays(format)))
    {

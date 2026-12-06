@@ -10,9 +10,9 @@ froze, and a title end blocked the player in closing a whole queued
 title.
 ---
  .../DVDInputStreams/DVDInputStreamNavigator.h |   1 +
- xbmc/cores/VideoPlayer/VideoPlayer.cpp        | 112 ++++++++++++++----
+ xbmc/cores/VideoPlayer/VideoPlayer.cpp        | 114 +++++++++++++++---
  xbmc/cores/VideoPlayer/VideoPlayer.h          |   3 +
- 3 files changed, 96 insertions(+), 20 deletions(-)
+ 3 files changed, 98 insertions(+), 20 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamNavigator.h b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamNavigator.h
 --- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamNavigator.h
@@ -36,6 +36,14 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
  
  bool IsKnownLanguage(const CLanguageTag& language)
  {
+@@ -0,6 +0,7 @@
+     if (m_displayLost)
+     {
+       emptySince.reset();
++      m_syncWait.reset();
+       // the disc program runs on the clock the display loss paused
+       ReportBlurayPresented();
+       m_displayReset.Wait(50ms);
 @@ -0,6 +0,13 @@
        if (m_dvd.state == DVDSTATE_STILL)
          SendVideoInputEnd();
@@ -133,7 +141,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
  bool CVideoPlayer::CheckPlayerInit(CCurrentStream& current)
  {
    if (current.inited)
-@@ -0,6 +0,49 @@
+@@ -0,6 +0,50 @@
          return NAVRESULT_HOLD;
        }
        break;
@@ -148,8 +156,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +                 current.syncState != IDVDStreamPlayer::SYNC_INSYNC;
 +        };
 +        // the input ends where the demuxer comes back empty, after the parser's last packet; a
-+        // player that has not started yet holds the read within the sync wait bound
-+        bool hold = m_playSpeed <= 0 || !m_inputEnded;
++        // player that has not started yet holds the read within the sync wait bound, a start held
++        // for the release lead until the hold ends
++        bool hold = m_playSpeed <= 0 || !m_inputEnded || m_startHeldForLead;
 +        if (!hold && (syncing(m_CurrentAudio) || syncing(m_CurrentVideo)))
 +        {
 +          if (!m_syncWait)
@@ -167,7 +176,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +        const bool video = m_CurrentVideo.id >= 0 &&
 +                           m_CurrentVideo.syncState == IDVDStreamPlayer::SYNC_INSYNC &&
 +                           (m_VideoPlayerVideo->HasData() || !m_VideoPlayerVideo->IsEOS() ||
-+                            m_clock.GetClock() < end);
++                            GetPictureClock() < end);
 +        if (hold || ShouldWaitForSync(now) || audio || video)
 +        {
 +          // a rewind holds the PGC, not the read: the read waits at its end, and the seek back

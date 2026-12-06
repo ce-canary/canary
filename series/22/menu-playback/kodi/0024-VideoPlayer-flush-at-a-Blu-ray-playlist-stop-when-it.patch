@@ -112,8 +112,8 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.h b/xbmc/cores/VideoPlayer/Video
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.h
 +++ b/xbmc/cores/VideoPlayer/VideoPlayer.h
 @@ -0,6 +0,8 @@
- 
    std::optional<std::chrono::steady_clock::time_point> m_syncWait;
+   bool m_startHeldForLead{false};
    bool m_navTail{false};
 +  bool m_navStop{false};
 +  bool m_navStopped{false};

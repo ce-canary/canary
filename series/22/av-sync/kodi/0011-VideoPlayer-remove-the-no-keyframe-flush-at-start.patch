@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Wed, 2 Dec 2026 00:51:59 -0600
+Subject: [PATCH] VideoPlayer: remove the no-keyframe flush at start
+
+The flush predates the start the player makes once audio is full and
+video has drained below a tenth of its queue. Since then it only fires
+while video has not taken its queued packets yet, as right after a
+stream opens, and playback then restarts far past the start point.
+---
+ xbmc/cores/VideoPlayer/VideoPlayer.cpp | 15 ---------------
+ 1 file changed, 15 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+--- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+@@ -0,21 +0,6 @@
+         m_State.streamsReady = true;
+       }
+     }
+-    else
+-    {
+-      // exceptions for which stream players won't start properly
+-      // 1. videoplayer has not detected a keyframe within length of demux buffers
+-      if (m_CurrentAudio.id >= 0 && m_CurrentVideo.id >= 0 &&
+-          !m_VideoPlayerAudio->AcceptsData() &&
+-          m_CurrentVideo.syncState == IDVDStreamPlayer::SYNC_STARTING &&
+-          m_VideoPlayerVideo->IsStalled() &&
+-          m_CurrentVideo.packets > 10)
+-      {
+-        m_VideoPlayerAudio->AcceptsData();
+-        CLog::Log(LOGWARNING, "VideoPlayer::Sync - stream player video does not start, flushing buffers");
+-        FlushBuffers(DVD_NOPTS_VALUE, true, true);
+-      }
+-    }
+   }
+   else
+     m_syncStartPtsWait.reset();

@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sat, 5 Dec 2026 05:49:27 -0600
+Subject: [PATCH] vdec: reset the vdec dmc pipeline before a vld session
+
+On SC2, S4, S4D, S1A, S7, S7D and S6 a single-mode VLD session starts
+on the DMC pipeline the last session left. Only G12B resets it at the
+port-on. An H.264 MVC start can then lose the write responses of its
+first workspace write. The decoder stalls with no picture and its
+close never returns.
+---
+ drivers/frame_provider/decoder/utils/vdec.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/drivers/frame_provider/decoder/utils/vdec.c b/drivers/frame_provider/decoder/utils/vdec.c
+--- a/drivers/frame_provider/decoder/utils/vdec.c
++++ b/drivers/frame_provider/decoder/utils/vdec.c
+@@ -0,6 +0,7 @@
+ #define DISABLE_FRAME_INFO 2
+ 
+ #define RESET7_REGISTER_LEVEL 0x1127
++#define P_RESETCTRL_RESET5 0x05
+ #define P_RESETCTRL_RESET5_LEVEL 0x15
+ #define P_RESETCTRL_RESET6_LEVEL 0x16
+ 
+@@ -0,6 +0,23 @@
+ 		if (get_cpu_type() == AM_MESON_CPU_MAJOR_ID_G12B)
+ 			vdec_dmc_pipeline_reset();
+ 
++		/* the vdec pipe keeps the last session's state */
++		if (input->target == VDEC_INPUT_TARGET_VLD) {
++			switch (get_cpu_major_id()) {
++			case AM_MESON_CPU_MAJOR_ID_SC2:
++			case AM_MESON_CPU_MAJOR_ID_S4:
++			case AM_MESON_CPU_MAJOR_ID_S4D:
++			case AM_MESON_CPU_MAJOR_ID_S1A:
++			case AM_MESON_CPU_MAJOR_ID_S7:
++			case AM_MESON_CPU_MAJOR_ID_S7D:
++			case AM_MESON_CPU_MAJOR_ID_S6:
++				WRITE_RESET_REG(P_RESETCTRL_RESET5, BIT(0));
++				break;
++			default:
++				break;
++			}
++		}
++
+ 		dec_dmc_port_ctrl(1, input->target);
+ 	}
+ 

@@ -669,8 +669,8 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +  // the old input reads again, or another item opens
 +  CancelPrefetch("the player flushes");
    m_syncStartPtsWait.reset();
+   m_startHeldForLead = false;
    m_seekStart = false;
-   m_navTail = false;
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.h b/xbmc/cores/VideoPlayer/VideoPlayer.h
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.h
 +++ b/xbmc/cores/VideoPlayer/VideoPlayer.h

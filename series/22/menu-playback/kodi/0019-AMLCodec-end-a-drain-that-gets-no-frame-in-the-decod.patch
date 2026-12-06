@@ -62,8 +62,8 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/Vide
 -  void          SetDrain(bool drain){m_drain = drain;};
 +  void          SetDrain(bool drain);
    void          SetDoviZeroLevel5(bool value);
-   void          SetVideoRect(const CRect &SrcRect, const CRect &DestRect);
-   void          SetVideoRate(int videoRate);
+   void          SetHevcMvPair(int doubleWriteMode, int pocOffset)
+   {
 @@ -0,6 +0,7 @@
    CProcessInfo &m_processInfo;
    int m_decoder_timeout;

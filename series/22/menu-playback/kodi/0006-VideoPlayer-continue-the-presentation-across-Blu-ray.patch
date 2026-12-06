@@ -35,7 +35,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
  
          m_syncStartPtsWait.reset();
 @@ -0,6 +0,9 @@
-         FlushBuffers(DVD_NOPTS_VALUE, true, true);
+         m_State.streamsReady = true;
        }
      }
 +
@@ -43,7 +43,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +      aml_end_presentation(false);
    }
    else
-     m_syncStartPtsWait.reset();
+   {
 @@ -0,6 +0,8 @@
        break;
    }

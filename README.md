@@ -10,7 +10,7 @@ These builds are for testing and early feature previews. Despite extensive testi
 
 **Status: active.**
 
-- CoreELEC 22: latest build `22.0-Piers_canary_20261130`, based on the nightly of `20261130`.
+- CoreELEC 22: latest build `22.0-Piers_canary_20261204`, based on the nightly of `20261204`.
 
 - **Small fixes:** independent fixes that don't belong to any feature.
 - **Blu-ray menu playback:** full disc menus with more seamless clip transitions.
@@ -41,6 +41,7 @@ Canary builds run on the same devices as the matching CoreELEC nightly. Make a b
 - Audio offset add-ons see an audio track change made by a Blu-ray disc's own menu right away.
 - Progressive VC-1 video decodes straight into its display buffers, which removes a cause of short horizontal lines on moving pictures. Thanks to alexscotti, whose Symphony build found the cause.
 - VC-1 video plays smoothly instead of stuttering.
+- 3D Blu-ray (MVC) playback on boxes such as the S905X5 and S905X4 no longer sometimes freezes at a black screen as it starts.
 
 Nothing to set up.
 
@@ -49,6 +50,10 @@ Nothing to set up.
 Play a disc with its full menus, HDMV and Java (BD-J) alike, with more seamless clip transitions. Java menus need CoreELEC's normal "JRE for BD-J menus" add-on, as on any CE build.
 
 On Blu-ray discs with Java menus, the disc's own timer now follows the picture on screen. It stops during a pause, stays in step after a seek and ends with the episode.
+
+- 3D Blu-ray discs now open their menus on any TV, and play in 2D on a TV without 3D.
+- Blu-ray Java menus on 3D discs no longer pause for several seconds between clips.
+- Fixes Blu-ray Java menus whose buttons sometimes did not draw.
 
 ### Top menu button
 
@@ -150,9 +155,9 @@ Follow CoreELEC's [guide to reporting an issue](https://discourse.coreelec.org/t
 
 | Feature | Kodi | common_drivers | media_modules-aml | CoreELEC | History |
 |---|---|---|---|---|---|
-| Small fixes | [2 commits](https://github.com/ce-canary/xbmc/compare/topic/22/av-sync-announce...topic/22/fixes) | [1 commit](https://github.com/ce-canary/common_drivers/compare/base/22...topic/22/fixes) | [2 commits](https://github.com/ce-canary/media_modules-aml/compare/base/22...topic/22/fixes) | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/fixes) |
-| Blu-ray menu playback | [67 commits](https://github.com/ce-canary/xbmc/compare/topic/22/fixes...topic/22/menu-playback) + [2 commits](https://github.com/ce-canary/xbmc/compare/topic/22/seamless-playlist...topic/22/bdj-media-time) | [6 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/av-sync...topic/22/menu-playback) | none | [20 commits](https://github.com/ce-canary/CoreELEC/compare/topic/22/screen-capture...topic/22/menu-playback) | [history](https://github.com/ce-canary/canary/commits/main/series/22/menu-playback) |
-| A/V sync | [46 commits](https://github.com/ce-canary/xbmc/compare/base/22...topic/22/av-sync) + [2 commits](https://github.com/ce-canary/xbmc/compare/topic/22/passthrough-continuity...topic/22/av-sync-announce) | [10 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/dv-output...topic/22/av-sync) | none | [1 commit](https://github.com/ce-canary/CoreELEC/compare/base/22...topic/22/av-sync) | [history](https://github.com/ce-canary/canary/commits/main/series/22/av-sync) |
+| Small fixes | [2 commits](https://github.com/ce-canary/xbmc/compare/topic/22/av-sync-announce...topic/22/fixes) | [1 commit](https://github.com/ce-canary/common_drivers/compare/base/22...topic/22/fixes) | [4 commits](https://github.com/ce-canary/media_modules-aml/compare/base/22...topic/22/fixes) | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/fixes) |
+| Blu-ray menu playback | [70 commits](https://github.com/ce-canary/xbmc/compare/topic/22/fixes...topic/22/menu-playback) + [2 commits](https://github.com/ce-canary/xbmc/compare/topic/22/seamless-playlist...topic/22/bdj-media-time) | [6 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/av-sync...topic/22/menu-playback) | none | [22 commits](https://github.com/ce-canary/CoreELEC/compare/topic/22/screen-capture...topic/22/menu-playback) | [history](https://github.com/ce-canary/canary/commits/main/series/22/menu-playback) |
+| A/V sync | [50 commits](https://github.com/ce-canary/xbmc/compare/base/22...topic/22/av-sync) + [2 commits](https://github.com/ce-canary/xbmc/compare/topic/22/passthrough-continuity...topic/22/av-sync-announce) | [10 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/dv-output...topic/22/av-sync) | none | [1 commit](https://github.com/ce-canary/CoreELEC/compare/base/22...topic/22/av-sync) | [history](https://github.com/ce-canary/canary/commits/main/series/22/av-sync) |
 | Screen capture | [31 commits](https://github.com/ce-canary/xbmc/compare/topic/22/menu-playback...topic/22/screen-capture) | [39 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/menu-playback...topic/22/screen-capture) | none | [5 commits](https://github.com/ce-canary/CoreELEC/compare/topic/22/av-sync...topic/22/screen-capture) | [history](https://github.com/ce-canary/canary/commits/main/series/22/screen-capture) |
 | Dolby Vision FEL playback | [6 commits](https://github.com/ce-canary/xbmc/compare/topic/22/screen-capture...topic/22/fel-playback) | none | [8 commits](https://github.com/ce-canary/media_modules-aml/compare/topic/22/fixes...topic/22/fel-playback) | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/fel-playback) |
 | Dolby Vision output | none | [2 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/fixes...topic/22/dv-output) | none | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/dv-output) |

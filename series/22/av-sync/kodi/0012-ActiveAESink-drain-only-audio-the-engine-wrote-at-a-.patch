@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Tue, 1 Dec 2026 17:22:27 -0600
+Subject: [PATCH] ActiveAESink: drain only audio the engine wrote at a sink
+ close
+
+A sink close drained whatever the device held. The engine may have
+written nothing it still wanted played since the open, the last drain
+or a discarding flush. The drain then played out only keep-alive
+silence or audio the engine had discarded. That delayed a display mode
+switch at a playback start by up to one buffer.
+---
+ .../AudioEngine/Engines/ActiveAE/ActiveAESink.cpp      | 10 +++++++++-
+ xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.h |  1 +
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.cpp
+@@ -0,7 +0,10 @@
+           ReturnBuffers();
+           // Only discards device audio when asked to, as on a stream flush or pause.
+           if (m_sink && *reinterpret_cast<const bool*>(msg->data))
++          {
+             m_sink->Flush();
++            m_audioWritten = false;
++          }
+           // the engine keeps counting what the device still plays
+           if (m_stats)
+             ReportDelay();
+@@ -0,6 +0,7 @@
+         {
+         case CSinkDataProtocol::DRAIN:
+           m_sink->Drain();
++          m_audioWritten = false;
+           msg->Reply(CSinkDataProtocol::ACC);
+           m_state = S_TOP_CONFIGURED_IDLE;
+           m_extTimeout = 10s;
+@@ -0,6 +0,7 @@
+           unsigned int delay;
+           samples = *((CSampleBuffer**)msg->data);
+           delay = OutputSamples(samples);
++          m_audioWritten = true;
+           msg->Reply(CSinkDataProtocol::RETURNSAMPLE, &samples, sizeof(CSampleBuffer*));
+           if (m_extError)
+           {
+@@ -0,6 +0,7 @@
+           else
+           {
+             m_sink->Drain();
++            m_audioWritten = false;
+             m_state = S_TOP_CONFIGURED_IDLE;
+             if (m_extAppFocused)
+               m_extTimeout = 10s;
+@@ -0,6 +0,7 @@
+   CLog::LogF(LOGINFO, "initialize sink");
+ 
+   CloseSink();
++  m_audioWritten = false;
+ 
+   // get the display name of the device
+   GetDeviceFriendlyName(dev.name);
+@@ -0,7 +0,8 @@
+   if (!m_sink)
+     return;
+ 
+-  if (drain)
++  // drain only while the device may hold audio the engine still wants played
++  if (drain && m_audioWritten)
+     m_sink->Drain();
+ 
+   m_sink->Deinitialize();
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.h
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.h
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAESink.h
+@@ -0,6 +0,7 @@
+   int m_sinkLatency;
+   std::unique_ptr<CAEBitstreamPacker> m_packer;
+   bool m_needIecPack{false};
++  bool m_audioWritten{false};
+   bool m_streamNoise;
+ };
+ 

@@ -467,9 +467,9 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/x
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
 @@ -0,6 +0,7 @@
-   }
- 
    m_Codec->SetDoviZeroLevel5(zeroLevel5);
+   m_Codec->SetHevcMvPair(m_hevcMvPairDoubleWrite,
+                          m_mvRewriter ? m_mvRewriter->GetViewPocOffset() : 0);
 +  m_Codec->ClaimHold();
    if (m_bitstream)
      m_bitstream->SetDoviZeroLevel5(zeroLevel5);
@@ -500,8 +500,8 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h b/xbm
  #include "cores/VideoPlayer/Buffers/VideoBuffer.h"
 +#include "utils/AMLUtils.h"
  #include "utils/BitstreamConverter.h"
+ #include "utils/HevcMultiviewRewriter.h"
  #include "utils/MVCFrameNumRewriter.h"
- #include "utils/MVCOffsetMetadata.h"
 @@ -0,6 +0,7 @@
    bool            m_opened;
    int             m_codecControlFlags;

@@ -163,8 +163,8 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
          m_messenger.GetPacketCount(CDVDMsg::PLAYER_OPENFILE) == 0)
      {
 @@ -0,6 +0,7 @@
- {
    m_syncStartPtsWait.reset();
+   m_startHeldForLead = false;
    m_seekStart = false;
 +  m_navTail = false;
    CLog::Log(LOGDEBUG, "CVideoPlayer::FlushBuffers - flushing buffers");
@@ -186,9 +186,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.h b/xbmc/cores/VideoPlayer/Video
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.h
 +++ b/xbmc/cores/VideoPlayer/VideoPlayer.h
 @@ -0,6 +0,7 @@
-   bool m_seekStart{false};
  
    std::optional<std::chrono::steady_clock::time_point> m_syncWait;
+   bool m_startHeldForLead{false};
 +  bool m_navTail{false};
  
    CEdl m_Edl;

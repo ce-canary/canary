@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sat, 5 Dec 2026 17:47:02 -0600
+Subject: [PATCH] DVDInputStreamBluray: use the MVC extension only where it is
+ shown
+
+The demuxer joins the MVC extension to the base view only when the
+display supports 3D and the SoC decodes MVC. A 3D playlist was still
+marked as MVC on every other display or SoC. Its dependent view file
+was opened and seeked for nothing, and the next item's clip was
+withheld, so the picture was not kept across joins.
+---
+ xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp      | 7 ++++---
+ .../VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp   | 3 ++-
+ xbmc/utils/AMLUtils.cpp                                    | 7 +++++++
+ xbmc/utils/AMLUtils.h                                      | 1 +
+ 4 files changed, 14 insertions(+), 4 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp b/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp
+--- a/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp
++++ b/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp
+@@ -0,15 +0,16 @@
+         if (av_dict_get(pStream->metadata, "title", NULL, 0))
+           st->m_description = av_dict_get(pStream->metadata, "title", NULL, 0)->value;
+ 
++        // a Blu-ray playlist decided its MVC join when it opened
++        const std::shared_ptr<CDVDInputStream::IExtentionStream> pExt =
++            std::dynamic_pointer_cast<CDVDInputStream::IExtentionStream>(m_pInput);
+         if (pStream->codecpar->codec_id == AV_CODEC_ID_H264 &&
+-            static_cast<CWinSystemAmlogic*>(CServiceBroker::GetWinSystem())->GetAmlDisplay()->aml_display_support_3d() &&
+-            aml_support_h264mvc())
++            ((pExt && pExt->HasExtention()) || aml_h264mvc_3d_enabled()))
+         {
+           if (CDVDCodecUtils::IsH264AnnexB(m_pFormatContext->iformat->name, pStream))
+           {
+             int mvcIndex;
+             AVStream *mvcStream = nullptr;
+-            const std::shared_ptr<CDVDInputStream::IExtentionStream> pExt = std::dynamic_pointer_cast<CDVDInputStream::IExtentionStream>(m_pInput);
+ 
+             if (pExt && pExt->HasExtention())
+             {
+diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
+--- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
++++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.cpp
+@@ -0,6 +0,7 @@
+ #include "filesystem/SpecialProtocol.h"
+ #include "settings/Settings.h"
+ #include "settings/SettingsComponent.h"
++#include "utils/AMLUtils.h"
+ #include "utils/Geometry.h"
+ #include "utils/LanguageTag.h"
+ #include "utils/StringUtils.h"
+@@ -0,7 +0,7 @@
+ 
+   m_titleInfo = bd_get_playlist_info(m_bd, playitem, m_angle);
+ 
+-  if (!m_bMVCDisabled)
++  if (!m_bMVCDisabled && aml_h264mvc_3d_enabled())
+   {
+     MPLS_PL * mpls = bd_get_title_mpls(m_bd);
+     if (mpls)
+diff --git a/xbmc/utils/AMLUtils.cpp b/xbmc/utils/AMLUtils.cpp
+--- a/xbmc/utils/AMLUtils.cpp
++++ b/xbmc/utils/AMLUtils.cpp
+@@ -0,6 +0,13 @@
+   return (has_h264mvc == 1);
+ }
+ 
++bool aml_h264mvc_3d_enabled()
++{
++  return aml_support_h264mvc() && static_cast<CWinSystemAmlogic*>(CServiceBroker::GetWinSystem())
++                                      ->GetAmlDisplay()
++                                      ->aml_display_support_3d();
++}
++
+ bool aml_support_hevc_mv_pair()
+ {
+   static int has_hevc_mv_pair = -1;
+diff --git a/xbmc/utils/AMLUtils.h b/xbmc/utils/AMLUtils.h
+--- a/xbmc/utils/AMLUtils.h
++++ b/xbmc/utils/AMLUtils.h
+@@ -0,6 +0,7 @@
+ bool aml_support_hevc_10bit();
+ bool aml_support_h266();
+ bool aml_support_h264mvc();
++bool aml_h264mvc_3d_enabled();
+ bool aml_support_hevc_mv_pair();
+ AML_SUPPORT_H264_4K2K aml_support_h264_4k2k();
+ bool aml_support_vp9();
