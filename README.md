@@ -10,18 +10,18 @@ These builds are for testing and early feature previews. Despite extensive testi
 
 **Status: active.**
 
-- CoreELEC 22: latest build `22.0-Piers_canary_20261204`, based on the nightly of `20261204`.
+- CoreELEC 22: latest build `22.0-Piers_canary_20261208`, based on the nightly of `20261208`.
 
 - **Small fixes:** independent fixes that don't belong to any feature.
 - **Blu-ray menu playback:** full disc menus with more seamless clip transitions.
-- **A/V sync:** vastly tighter audio and video sync with stability across playback events.
+- **A/V sync:** Kodi announces audio and subtitle delay changes to add-ons. The A/V sync fixes are now in the CoreELEC nightly.
 - **Screen capture:** screenshots and Hyperion ambilight for all HDR formats and output modes.
 - **Dolby Vision FEL playback:** FEL titles play through to the end, and Blu-ray menus no longer turn black on FEL clips.
 - **Dolby Vision output:** Dolby Vision no longer turns purple when playback starts from a refresh rate the TV can't show in Dolby Vision.
 - **Faster mode switches:** playback starts sooner, the TV blanks for less time at a mode change, and Blu-ray menus keep one output mode for the whole disc.
 - **Seamless video playlists:** the next video in a playlist starts without a black screen, and streamed items join in a moment.
-- **TrueHD Atmos passthrough continuity:** No more Atmos pop-up on pause, seek and chapter skips with TrueHD Atmos.
 - **DVD menus:** every DVD menu page shows, highlights follow the remote, and titles play out and resume where you left.
+- **4K H.264 playback:** 4K H.264 videos play smoothly on boxes with slower memory, such as S905X4.
 
 When everything here has landed in CoreELEC, this section will say there is no active canary. Use the normal nightly until the next testflight starts.
 
@@ -54,6 +54,7 @@ On Blu-ray discs with Java menus, the disc's own timer now follows the picture o
 - 3D Blu-ray discs now open their menus on any TV, and play in 2D on a TV without 3D.
 - Blu-ray Java menus on 3D discs no longer pause for several seconds between clips.
 - Fixes Blu-ray Java menus whose buttons sometimes did not draw.
+- Blu-ray discs with picture-in-picture extras, such as The Matrix, no longer show the extra video in place of the movie after a chapter jump.
 
 ### Top menu button
 
@@ -78,7 +79,7 @@ To use another button, save this as `/storage/.kodi/userdata/keymaps/topmenu.xml
 
 ## A/V sync
 
-Sync is now zeroed and doesn't shift around during playback. Nothing to set up. Your TV, AVR and speakers still add their own delay, so you may want to calibrate for your home theater with [Audio Offset Manager: Evolved](https://github.com/matthane/script.audiooffsetmanager.evolved), available in the official Kodi repo or from GitHub. The audio offset now moves in 5 ms steps instead of 25 ms, so calibration lands closer.
+Kodi now tells add-ons when the audio or subtitle delay changes, and when the change is finished. The A/V sync and TrueHD Atmos passthrough fixes from earlier canary builds are now part of the CoreELEC nightly. Nothing to set up.
 
 ## Screen capture
 
@@ -133,13 +134,13 @@ The next item opens while the current one finishes, for local and network files 
 
 Adaptive streams no longer freeze a few seconds into an item. They start at a quality the connection can carry, and the TV mode is set for the stream's best quality from the start. Nothing to set up.
 
-## TrueHD Atmos passthrough continuity
-
-Dolby TrueHD Atmos passthrough now keeps the audio signal running through pause, seek and chapter skips. TVs that show the Dolby Atmos notice whenever the signal restarts no longer do. This covers TrueHD Atmos only: Dolby Digital Plus Atmos behaves as in the nightly. For long pauses, set Keep audio device alive to Always to avoid any other unwanted notices.
-
 ## DVD menus
 
 DVD menus now behave like a disc player. Every menu page shows its picture, button highlights follow the remote on looping menus, and a title plays to its end before the disc goes back to its menu. Stop is instant, and Resume from the menu or after a stop picks up at the picture you left. Nothing to set up.
+
+## 4K H.264 playback
+
+4K H.264 videos play smoothly again on boxes with slower memory, such as S905X4. Nothing to set up.
 
 ## Going back to a nightly
 
@@ -155,16 +156,16 @@ Follow CoreELEC's [guide to reporting an issue](https://discourse.coreelec.org/t
 
 | Feature | Kodi | common_drivers | media_modules-aml | CoreELEC | History |
 |---|---|---|---|---|---|
-| Small fixes | [2 commits](https://github.com/ce-canary/xbmc/compare/topic/22/av-sync-announce...topic/22/fixes) | [1 commit](https://github.com/ce-canary/common_drivers/compare/base/22...topic/22/fixes) | [4 commits](https://github.com/ce-canary/media_modules-aml/compare/base/22...topic/22/fixes) | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/fixes) |
-| Blu-ray menu playback | [70 commits](https://github.com/ce-canary/xbmc/compare/topic/22/fixes...topic/22/menu-playback) + [2 commits](https://github.com/ce-canary/xbmc/compare/topic/22/seamless-playlist...topic/22/bdj-media-time) | [6 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/av-sync...topic/22/menu-playback) | none | [22 commits](https://github.com/ce-canary/CoreELEC/compare/topic/22/screen-capture...topic/22/menu-playback) | [history](https://github.com/ce-canary/canary/commits/main/series/22/menu-playback) |
-| A/V sync | [50 commits](https://github.com/ce-canary/xbmc/compare/base/22...topic/22/av-sync) + [2 commits](https://github.com/ce-canary/xbmc/compare/topic/22/passthrough-continuity...topic/22/av-sync-announce) | [10 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/dv-output...topic/22/av-sync) | none | [1 commit](https://github.com/ce-canary/CoreELEC/compare/base/22...topic/22/av-sync) | [history](https://github.com/ce-canary/canary/commits/main/series/22/av-sync) |
-| Screen capture | [31 commits](https://github.com/ce-canary/xbmc/compare/topic/22/menu-playback...topic/22/screen-capture) | [39 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/menu-playback...topic/22/screen-capture) | none | [5 commits](https://github.com/ce-canary/CoreELEC/compare/topic/22/av-sync...topic/22/screen-capture) | [history](https://github.com/ce-canary/canary/commits/main/series/22/screen-capture) |
+| Small fixes | [2 commits](https://github.com/ce-canary/xbmc/compare/topic/22/av-sync-announce...topic/22/fixes) | [2 commits](https://github.com/ce-canary/common_drivers/compare/base/22...topic/22/fixes) | [4 commits](https://github.com/ce-canary/media_modules-aml/compare/base/22...topic/22/fixes) | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/fixes) |
+| Blu-ray menu playback | [71 commits](https://github.com/ce-canary/xbmc/compare/topic/22/fixes...topic/22/menu-playback) + [2 commits](https://github.com/ce-canary/xbmc/compare/topic/22/seamless-playlist...topic/22/bdj-media-time) | [6 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/dv-output...topic/22/menu-playback) | none | [22 commits](https://github.com/ce-canary/CoreELEC/compare/topic/22/screen-capture...topic/22/menu-playback) | [history](https://github.com/ce-canary/canary/commits/main/series/22/menu-playback) |
+| A/V sync | [2 commits](https://github.com/ce-canary/xbmc/compare/base/22...topic/22/av-sync-announce) | none | none | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/av-sync) |
+| Screen capture | [31 commits](https://github.com/ce-canary/xbmc/compare/topic/22/menu-playback...topic/22/screen-capture) | [39 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/menu-playback...topic/22/screen-capture) | none | [5 commits](https://github.com/ce-canary/CoreELEC/compare/base/22...topic/22/screen-capture) | [history](https://github.com/ce-canary/canary/commits/main/series/22/screen-capture) |
 | Dolby Vision FEL playback | [6 commits](https://github.com/ce-canary/xbmc/compare/topic/22/screen-capture...topic/22/fel-playback) | none | [8 commits](https://github.com/ce-canary/media_modules-aml/compare/topic/22/fixes...topic/22/fel-playback) | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/fel-playback) |
 | Dolby Vision output | none | [2 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/fixes...topic/22/dv-output) | none | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/dv-output) |
 | Faster mode switches | [22 commits](https://github.com/ce-canary/xbmc/compare/topic/22/fel-playback...topic/22/mode-switch-time) | [2 commits](https://github.com/ce-canary/common_drivers/compare/topic/22/screen-capture...topic/22/mode-switch-time) | [1 commit](https://github.com/ce-canary/media_modules-aml/compare/topic/22/fel-playback...topic/22/mode-switch-time) | [2 commits](https://github.com/ce-canary/CoreELEC/compare/topic/22/canary-only...topic/22/mode-switch-time) | [history](https://github.com/ce-canary/canary/commits/main/series/22/mode-switch-time) |
 | Seamless video playlists | [40 commits](https://github.com/ce-canary/xbmc/compare/topic/22/mode-switch-time...topic/22/seamless-playlist) | none | [2 commits](https://github.com/ce-canary/media_modules-aml/compare/topic/22/mode-switch-time...topic/22/seamless-playlist) | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/seamless-playlist) |
-| TrueHD Atmos passthrough continuity | [2 commits](https://github.com/ce-canary/xbmc/compare/topic/22/av-sync...topic/22/passthrough-continuity) | none | none | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/passthrough-continuity) |
 | DVD menus | [17 commits](https://github.com/ce-canary/xbmc/compare/topic/22/bdj-media-time...topic/22/dvd-menus) | none | none | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/dvd-menus) |
+| 4K H.264 playback | [1 commit](https://github.com/ce-canary/xbmc/compare/topic/22/dvd-menus...topic/22/h264-compressed-refs) | none | [2 commits](https://github.com/ce-canary/media_modules-aml/compare/topic/22/seamless-playlist...topic/22/h264-compressed-refs) | none | [history](https://github.com/ce-canary/canary/commits/main/series/22/h264-compressed-refs) |
 | Canary-only changes | none | none | none | [4 commits](https://github.com/ce-canary/CoreELEC/compare/topic/22/menu-playback...topic/22/canary-only) | [history](https://github.com/ce-canary/canary/commits/main/series/22/canary-only) |
 
 Each link shows that feature's commits and combined diff for the current build. History shows how a feature changed between builds.

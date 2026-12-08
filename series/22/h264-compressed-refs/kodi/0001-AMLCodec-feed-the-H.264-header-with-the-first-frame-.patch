@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 6 Dec 2026 23:40:01 -0600
+Subject: [PATCH] AMLCodec: feed the H.264 header with the first frame in frame
+ mode
+
+With compressed references on, the H.264 decoder reloads its microcode
+on the first valid config and decodes that chunk again. The header went
+out as its own chunk, so after a seek to a non-IDR key frame the
+reloaded decoder has no SPS. It then drops every frame until the next
+IDR.
+---
+ xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+@@ -0,7 +0,7 @@
+ }
+ 
+ /*************************************************************************/
+-static int m4s2_dx50_mp4v_add_header(am_private_t *para, unsigned char *buf, int size,  am_packet_t *pkt)
++static int first_frame_add_header(am_private_t *para, unsigned char *buf, int size,  am_packet_t *pkt)
+ {
+   hdr_buf_t *hdr = &para->hdr_buf;
+ 
+@@ -0,7 +0,7 @@
+ 
+       hdr->data = (char*)malloc(size);
+       if (!hdr->data) {
+-          CLog::Log(LOGDEBUG, "[m4s2_dx50_add_header] NOMEM!");
++          CLog::Log(LOGDEBUG, "[first_frame_add_header] NOMEM!");
+           return PLAYER_FAILED;
+       }
+   }
+@@ -0,7 +0,7 @@
+ static int m4s2_dx50_mp4v_write_header(am_private_t *para, am_packet_t *pkt)
+ {
+     CLog::Log(LOGDEBUG, "m4s2_dx50_mp4v_write_header");
+-    return m4s2_dx50_mp4v_add_header(para, para->extradata.GetData(), para->extradata.GetSize(), pkt);
++    return first_frame_add_header(para, para->extradata.GetData(), para->extradata.GetSize(), pkt);
+ }
+ 
+ static int mjpeg_data_prefeeding(am_packet_t *pkt)
+@@ -0,7 +0,11 @@
+         if (para->video_format == VFORMAT_H264 ||
+             para->video_format == VFORMAT_H264_4K2K ||
+             para->video_format == VFORMAT_H264MVC) {
+-            ret = h264_write_header(para, pkt);
++            if (para->vcodec.dec_mode == STREAM_TYPE_FRAME)
++                ret = first_frame_add_header(para, para->extradata.GetData(),
++                                             para->extradata.GetSize(), pkt);
++            else
++                ret = h264_write_header(para, pkt);
+             if (ret != PLAYER_SUCCESS) {
+                 return ret;
+             }

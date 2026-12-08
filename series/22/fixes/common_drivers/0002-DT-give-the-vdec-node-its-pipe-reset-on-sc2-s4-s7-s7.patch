@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 6 Dec 2026 10:42:26 -0600
+Subject: [PATCH] DT: give the vdec node its pipe reset on sc2, s4, s7, s7d and
+ s6
+
+These SoCs name the VDEC DMC pipeline reset in their reset
+bindings, but the vdec node does not reference it. The decoder
+cannot reset that pipe before a VLD session without a register
+switch per SoC, and an H.264 MVC (3D Blu-ray) start can then
+wedge the decoder.
+---
+ arch/arm64/boot/dts/amlogic/meson-s4.dtsi  | 2 ++
+ arch/arm64/boot/dts/amlogic/meson-s6.dtsi  | 2 ++
+ arch/arm64/boot/dts/amlogic/meson-s7.dtsi  | 2 ++
+ arch/arm64/boot/dts/amlogic/meson-s7d.dtsi | 2 ++
+ arch/arm64/boot/dts/amlogic/meson-sc2.dtsi | 2 ++
+ 5 files changed, 10 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/amlogic/meson-s4.dtsi b/arch/arm64/boot/dts/amlogic/meson-s4.dtsi
+--- a/arch/arm64/boot/dts/amlogic/meson-s4.dtsi
++++ b/arch/arm64/boot/dts/amlogic/meson-s4.dtsi
+@@ -0,6 +0,8 @@
+ 			<&pwrdm PDID_S4_DOS_HEVC>;
+ 		power-domain-names = "pwrc-vdec",
+ 			"pwrc-hevc";
++		resets = <&reset RESET_BRG_VDEC_PIPL0>;
++		reset-names = "vdec_dmc_pipel";
+ 	};
+ 	vcodec_dec {
+ 		compatible = "amlogic, vcodec-dec";
+diff --git a/arch/arm64/boot/dts/amlogic/meson-s6.dtsi b/arch/arm64/boot/dts/amlogic/meson-s6.dtsi
+--- a/arch/arm64/boot/dts/amlogic/meson-s6.dtsi
++++ b/arch/arm64/boot/dts/amlogic/meson-s6.dtsi
+@@ -0,6 +0,8 @@
+ 			<&pwrdm PDID_S6_DOS_HEVC>;
+ 		power-domain-names = "pwrc-vdec",
+ 			"pwrc-hevc";
++		resets = <&reset RESET_BRG_VDEC_PIPEL>;
++		reset-names = "vdec_dmc_pipel";
+ 	};
+ 
+ 	vcodec_dec {
+diff --git a/arch/arm64/boot/dts/amlogic/meson-s7.dtsi b/arch/arm64/boot/dts/amlogic/meson-s7.dtsi
+--- a/arch/arm64/boot/dts/amlogic/meson-s7.dtsi
++++ b/arch/arm64/boot/dts/amlogic/meson-s7.dtsi
+@@ -0,6 +0,8 @@
+ 			<&pwrdm PDID_S7_DOS_HEVC>;
+ 		power-domain-names = "pwrc-vdec",
+ 			"pwrc-hevc";
++		resets = <&reset RESET_BRG_VDEC_PIPL0>;
++		reset-names = "vdec_dmc_pipel";
+ 	};
+ 
+ 	vcodec_dec {
+diff --git a/arch/arm64/boot/dts/amlogic/meson-s7d.dtsi b/arch/arm64/boot/dts/amlogic/meson-s7d.dtsi
+--- a/arch/arm64/boot/dts/amlogic/meson-s7d.dtsi
++++ b/arch/arm64/boot/dts/amlogic/meson-s7d.dtsi
+@@ -0,6 +0,8 @@
+ 		power-domain-names = "pwrc-vdec",
+ 			"pwrc-hevc",
+ 			"pwrc-hcodec";
++		resets = <&reset RESET_BRG_VDEC_PIPL0>;
++		reset-names = "vdec_dmc_pipel";
+ 	};
+ 
+ 	vcodec_dec {
+diff --git a/arch/arm64/boot/dts/amlogic/meson-sc2.dtsi b/arch/arm64/boot/dts/amlogic/meson-sc2.dtsi
+--- a/arch/arm64/boot/dts/amlogic/meson-sc2.dtsi
++++ b/arch/arm64/boot/dts/amlogic/meson-sc2.dtsi
+@@ -0,6 +0,8 @@
+ 		power-domain-names = "pwrc-vdec",
+ 			"pwrc-hcodec",
+ 			"pwrc-hevc";
++		resets = <&reset RESET_BRG_VDEC_PIPL0>;
++		reset-names = "vdec_dmc_pipel";
+ 	};
+ 
+ 	vcodec_dec {

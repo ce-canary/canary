@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 6 Dec 2026 14:32:09 -0600
+Subject: [PATCH] DVDDemuxFFmpeg: drop picture-in-picture video of Blu-ray
+ discs
+
+A Blu-ray clip can carry a picture-in-picture video beside the main
+video. Kodi cannot present it, but the demuxer offered it as an
+ordinary video stream. In menu mode the player opens the first video
+stream it reads after each demuxer reopen, so a chapter jump could show
+the PiP video full screen while the main audio played.
+---
+ xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp    | 9 +++++++++
+ .../VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h   | 2 ++
+ 2 files changed, 11 insertions(+)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp b/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp
+--- a/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp
++++ b/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp
+@@ -0,6 +0,15 @@
+         return nullptr;
+       }
+     }
++
++    // kodi has no picture-in-picture presentation
++    if (pStream->id >= HDMV_PID_SEC_VIDEO_FIRST && pStream->id <= HDMV_PID_SEC_VIDEO_LAST &&
++        m_pInput->IsStreamType(DVDSTREAM_TYPE_BLURAY))
++    {
++      CLog::Log(LOGDEBUG, "CDVDDemuxFFmpeg::AddStream - discarding picture-in-picture stream");
++      pStream->discard = AVDISCARD_ALL;
++      return nullptr;
++    }
+ #endif
+ 
+     CDemuxStream* stream = nullptr;
+diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h
+--- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h
++++ b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamBluray.h
+@@ -0,6 +0,8 @@
+ #define HDMV_PID_PG_HDR_LAST      0x12bf
+ #define HDMV_PID_IG_FIRST         0x1400
+ #define HDMV_PID_IG_LAST          0x141f
++#define HDMV_PID_SEC_VIDEO_FIRST  0x1b00
++#define HDMV_PID_SEC_VIDEO_LAST   0x1b1f
+ 
+ class CDVDOverlayImage;
+ class IVideoPlayer;

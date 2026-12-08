@@ -12,8 +12,8 @@ empties, and the renderer counts the picture as shown.
  .../cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h |  6 +++++-
  .../DVDCodecs/Video/DVDVideoCodecAmlogic.cpp     |  6 ++++--
  .../DVDCodecs/Video/DVDVideoCodecAmlogic.h       |  6 ++++--
- .../VideoRenderers/HwDecRender/RendererAML.cpp   |  9 +++++----
- 5 files changed, 30 insertions(+), 13 deletions(-)
+ .../VideoRenderers/HwDecRender/RendererAML.cpp   |  8 +++++---
+ 5 files changed, 30 insertions(+), 12 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
@@ -157,13 +157,12 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b
          amli->m_amlCodec = nullptr; // Released
        }
        amli->Release();
-@@ -0,12 +0,13 @@
+@@ -0,11 +0,13 @@
      // a new decoder can start at the pts the previous one ended on
-     if (pts != m_prevVPts || m_prevCodec.lock() != amli->m_amlCodec)
+     if (pts != m_prevVPts || newDecoder)
      {
--      const bool dropFrame =
--          m_prevVPts == DVD_NOPTS_VALUE && amli->m_amlCodec->IsRealtimeStream();
-+      bool dropFrame = m_prevVPts == DVD_NOPTS_VALUE && amli->m_amlCodec->IsRealtimeStream();
+-      const bool dropFrame = newDecoder && amli->m_amlCodec->IsRealtimeStream();
++      bool dropFrame = newDecoder && amli->m_amlCodec->IsRealtimeStream();
 +      // a picture amvideo did not take is not shown
 +      if (!amli->m_amlCodec->ReleaseFrame(amli->m_bufferIndex, amli->m_resetEpoch, dropFrame))
 +        dropFrame = true;

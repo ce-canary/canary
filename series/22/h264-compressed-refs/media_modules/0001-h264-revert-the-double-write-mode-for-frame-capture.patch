@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 6 Dec 2026 22:14:49 -0600
+Subject: [PATCH] h264: revert the double write mode for frame capture
+
+The H.264 default is the NV12-only double write (0x10), which only
+amvideocap captures needed, and amvideocap is removed. It keeps the
+references uncompressed on every SoC. S905X4 then decodes 4K 30 fps
+H.264 slower than real time and drops frames.
+---
+ drivers/frame_provider/decoder/h264_multi/vmh264.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/frame_provider/decoder/h264_multi/vmh264.c b/drivers/frame_provider/decoder/h264_multi/vmh264.c
+--- a/drivers/frame_provider/decoder/h264_multi/vmh264.c
++++ b/drivers/frame_provider/decoder/h264_multi/vmh264.c
+@@ -0,7 +0,7 @@
+ 	0x10000: vdec dw horizontal 1/2
+ 	0x20000: vdec dw horizontal/vertical  1/2
+ */
+-static u32 double_write_mode = 0x10;
++static u32 double_write_mode = 3;
+ static u32 without_display_mode;
+ 
+ static int loop_playback_poc_threshold = 300;

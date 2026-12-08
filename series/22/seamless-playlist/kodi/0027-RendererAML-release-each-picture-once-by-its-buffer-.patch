@@ -8,23 +8,95 @@ QueueFrame also skipped a different picture with the same pts. The
 pictures queued behind it waited until its buffer was discarded as a
 drop, and the last picture of an input stayed out.
 ---
- .../HwDecRender/RendererAML.cpp               | 47 +++++++++----------
- 1 file changed, 22 insertions(+), 25 deletions(-)
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.h    |  1 -
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.cpp  |  2 +-
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.h    |  4 +-
+ .../HwDecRender/RendererAML.cpp               | 51 ++++++++-----------
+ .../VideoRenderers/HwDecRender/RendererAML.h  |  1 -
+ 5 files changed, 24 insertions(+), 35 deletions(-)
 
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
+@@ -0,7 +0,6 @@
+   void          SetHevcMvPairBaseLeft(bool baseLeft) { m_hevcMvPairBaseLeft = baseLeft; }
+   void          SetVideoRect(const CRect &SrcRect, const CRect &DestRect);
+   void          SetVideoRate(int videoRate);
+-  uint64_t      GetOMXPts() const { return m_cur_pts; }
+   uint32_t      GetBufferIndex() const { return m_bufferIndex; };
+   bool          IsProgressive() const { return m_progressive; }
+   uint32_t      GetResetEpoch() const { return m_resetEpoch; }
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+@@ -0,7 +0,7 @@
+     m_metadataSequencer.Consume(pVideoPicture->pts, m_frameMeta);
+     pVideoPicture->videoBuffer = m_videoBufferPool->Get();
+     static_cast<CAMLVideoBuffer*>(pVideoPicture->videoBuffer)->Set(this, m_Codec,
+-     m_Codec->GetOMXPts(), m_Codec->GetAmlDuration(), m_Codec->GetBufferIndex(),
++     m_Codec->GetAmlDuration(), m_Codec->GetBufferIndex(),
+      m_Codec->IsProgressive(), m_Codec->GetResetEpoch(), m_metadataToken, m_frameMeta, m_sdrWhite,
+      m_sdrGamma);;
+   }
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
+@@ -0,13 +0,12 @@
+ {
+ public:
+   CAMLVideoBuffer(int id) : CVideoBuffer(id) {};
+-  void Set(CDVDVideoCodecAmlogic *codec, std::shared_ptr<CAMLCodec> amlcodec, uint64_t omxPts, int amlDuration, uint32_t bufferIndex,
++  void Set(CDVDVideoCodecAmlogic *codec, std::shared_ptr<CAMLCodec> amlcodec, int amlDuration, uint32_t bufferIndex,
+            bool progressive, uint32_t resetEpoch, uint32_t metadataToken,
+            AMLFrameMetadataPtr metadata, float sdrWhite, float sdrGamma)
+   {
+     m_codec = codec;
+     m_amlCodec = amlcodec;
+-    m_omxPts = omxPts;
+     m_amlDuration = amlDuration;
+     m_bufferIndex = bufferIndex;
+     m_progressive = progressive;
+@@ -0,7 +0,6 @@
+ 
+   CDVDVideoCodecAmlogic* m_codec;
+   std::shared_ptr<CAMLCodec> m_amlCodec;
+-  uint64_t m_omxPts;
+   int m_amlDuration;
+   uint32_t m_bufferIndex;
+   bool m_progressive{false};
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
-@@ -0,36 +0,33 @@
+@@ -0,8 +0,7 @@
+ } // namespace
+ 
+ CRendererAML::CRendererAML()
+- : m_prevVPts(DVD_NOPTS_VALUE)
+- , m_bConfigured(false)
++ : m_bConfigured(false)
+ {
+   CLog::Log(LOGINFO, "Constructing CRendererAML");
+ }
+@@ -0,7 +0,6 @@
+ void CRendererAML::Reset()
+ {
+   std::array<int, 2> reset_arr[m_numRenderBuffers];
+-  m_prevVPts = DVD_NOPTS_VALUE;
+ 
+   {
+     std::lock_guard<std::mutex> lock(m_pendingGeometryLock);
+@@ -0,37 +0,32 @@
  std::shared_ptr<CAMLCodec> CRendererAML::QueueFrame(int index, bool setVideoRect, bool* drop)
  {
    CAMLVideoBuffer *amli = dynamic_cast<CAMLVideoBuffer *>(m_buffers[index].videoBuffer);
 +  // each frame is released once, the move of its codec marks it
    if(amli && amli->m_amlCodec)
    {
-     uint64_t pts = amli->m_omxPts;
+-    uint64_t pts = amli->m_omxPts;
+     const bool newDecoder = m_prevCodec.lock() != amli->m_amlCodec;
 -    // a new decoder can start at the pts the previous one ended on
--    if (pts != m_prevVPts || m_prevCodec.lock() != amli->m_amlCodec)
-+    bool dropFrame = m_prevVPts == DVD_NOPTS_VALUE && amli->m_amlCodec->IsRealtimeStream();
+-    if (pts != m_prevVPts || newDecoder)
++    bool dropFrame = newDecoder && amli->m_amlCodec->IsRealtimeStream();
 +    // a picture amvideo did not take is not shown
 +    if (!amli->m_amlCodec->ReleaseFrame(amli->m_bufferIndex, amli->m_resetEpoch, dropFrame))
 +      dropFrame = true;
@@ -33,7 +105,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b
 +
 +    if (!dropFrame)
      {
--      bool dropFrame = m_prevVPts == DVD_NOPTS_VALUE && amli->m_amlCodec->IsRealtimeStream();
+-      bool dropFrame = newDecoder && amli->m_amlCodec->IsRealtimeStream();
 -      // a picture amvideo did not take is not shown
 -      if (!amli->m_amlCodec->ReleaseFrame(amli->m_bufferIndex, amli->m_resetEpoch, dropFrame))
 -        dropFrame = true;
@@ -68,8 +140,18 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b
 +      m_prevCodec = amli->m_amlCodec;
      }
 +    std::shared_ptr<CAMLCodec> codec = std::move(amli->m_amlCodec); //Mark frame as processed
-+    m_prevVPts = pts;
 +    return codec;
    }
    return nullptr;
  }
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
+@@ -0,7 +0,6 @@
+     int duration;
+   } m_buffers[m_numRenderBuffers];
+ 
+-  uint64_t m_prevVPts;
+   std::weak_ptr<CAMLCodec> m_prevCodec;
+   std::weak_ptr<CAMLCodec> m_configCodec;
+   uint64_t m_hdrGuiOwner{0};
