@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Tue, 8 Dec 2026 15:48:15 -0600
+Subject: [PATCH] DVDDemuxFFmpeg: report a waiting MVC pair as dropped input
+
+While a base view packet of a 3D MVC stream waits for its dependent
+view, CDemuxStreamSSIF returns an empty packet. The demuxer tags it
+with the video stream, so the decoder gets a packet with no data. The
+Amlogic decoder refuses it and VideoPlayer retries it forever.
+---
+ xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp  | 4 +++-
+ xbmc/cores/VideoPlayer/DVDDemuxers/DemuxStreamSSIF.cpp | 2 +-
+ xbmc/cores/VideoPlayer/DVDDemuxers/DemuxStreamSSIF.h   | 1 +
+ 3 files changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp b/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp
+--- a/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp
++++ b/xbmc/cores/VideoPlayer/DVDDemuxers/DVDDemuxFFmpeg.cpp
+@@ -0,7 +0,9 @@
+     if (stream && m_pSSIF)
+     {
+       pPacket = m_pSSIF->AddPacket(pPacket);
+-      if (stream->type == StreamType::DATA && stream->codec == AV_CODEC_ID_H264_MVC && pPacket->iSize)
++      if (!pPacket)
++        stream = nullptr;
++      else if (stream->type == StreamType::DATA && stream->codec == AV_CODEC_ID_H264_MVC)
+         stream = GetStream(pPacket->iStreamId);
+     }
+     if (!stream)
+diff --git a/xbmc/cores/VideoPlayer/DVDDemuxers/DemuxStreamSSIF.cpp b/xbmc/cores/VideoPlayer/DVDDemuxers/DemuxStreamSSIF.cpp
+--- a/xbmc/cores/VideoPlayer/DVDDemuxers/DemuxStreamSSIF.cpp
++++ b/xbmc/cores/VideoPlayer/DVDDemuxers/DemuxStreamSSIF.cpp
+@@ -0,7 +0,7 @@
+ #if defined(DEBUG_VERBOSE)
+   CLog::Log(LOGDEBUG, ">>> MVC waiting. MVC({}) H264({})", m_MVCqueue.size(), m_H264queue.size());
+ #endif
+-  return CDVDDemuxUtils::AllocateDemuxPacket(0);
++  return nullptr;
+ }
+ 
+ void CDemuxStreamSSIF::AddMVCExtPacket(DemuxPacket* &mvcExtPkt)
+diff --git a/xbmc/cores/VideoPlayer/DVDDemuxers/DemuxStreamSSIF.h b/xbmc/cores/VideoPlayer/DVDDemuxers/DemuxStreamSSIF.h
+--- a/xbmc/cores/VideoPlayer/DVDDemuxers/DemuxStreamSSIF.h
++++ b/xbmc/cores/VideoPlayer/DVDDemuxers/DemuxStreamSSIF.h
+@@ -0,6 +0,7 @@
+   CDemuxStreamSSIF() {};
+   ~CDemuxStreamSSIF() { Flush(); }
+ 
++  //! the next packet to deliver, or nullptr while no complete pair is ready
+   DemuxPacket* AddPacket(DemuxPacket* &scrPkt);
+   void Flush();
+   void SetH264StreamId(int id) { m_h264StreamId = id; };

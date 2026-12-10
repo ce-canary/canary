@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Wed, 9 Dec 2026 10:40:16 -0600
+Subject: [PATCH] vdec: drain the vld units before the dmc port-off
+
+After 3D MVC playback the next video can fail to start, or the box
+freezes. The close turns the VLD DMC port off right after the amrisc
+halt, while the units still have transfers in flight. A single-mode
+decoder drains its units only in remove, after the port-off, downstream
+first and without waiting for DBLK's writes.
+---
+ drivers/frame_provider/decoder/utils/amvdec.c | 48 +++++++++++--------
+ drivers/frame_provider/decoder/utils/vdec.c   |  3 ++
+ 2 files changed, 30 insertions(+), 21 deletions(-)
+
+diff --git a/drivers/frame_provider/decoder/utils/amvdec.c b/drivers/frame_provider/decoder/utils/amvdec.c
+--- a/drivers/frame_provider/decoder/utils/amvdec.c
++++ b/drivers/frame_provider/decoder/utils/amvdec.c
+@@ -0,21 +0,32 @@
+ 
+ 		AMVDEC_CLK_GATE_OFF(AMRISC);
+ 		timeout = jiffies + HZ / 100;
++		while (READ_VREG(DCAC_DMA_CTRL) & 0x8000) {
++			if (time_after(jiffies, timeout))
++				break;
++		}
++		AMVDEC_CLK_GATE_OFF(IQIDCT_CLK);
++		timeout = jiffies + HZ / 100;
+ 
+-		while (READ_VREG(MDEC_PIC_DC_STATUS) != 0) {
++		while (READ_VREG(MC_STATUS0) & 1) {
+ 			if (time_after(jiffies, timeout)) {
+-				WRITE_VREG_BITS(MDEC_PIC_DC_CTRL, 1, 0, 1);
+-				WRITE_VREG_BITS(MDEC_PIC_DC_CTRL, 0, 0, 1);
+-				READ_VREG(MDEC_PIC_DC_STATUS);
+-				READ_VREG(MDEC_PIC_DC_STATUS);
+-				READ_VREG(MDEC_PIC_DC_STATUS);
++				SET_VREG_MASK(MC_CTRL1, 0x9);
++				CLEAR_VREG_MASK(MC_CTRL1, 0x9);
++				READ_VREG(MC_STATUS0);
++				READ_VREG(MC_STATUS0);
++				READ_VREG(MC_STATUS0);
+ 				break;
+ 			}
+ 		}
+-
+-		AMVDEC_CLK_GATE_OFF(MDEC_CLK_PIC_DC);
++		AMVDEC_CLK_GATE_OFF(MC_CLK);
+ 		timeout = jiffies + HZ / 100;
+ 
++		while (READ_VREG(MCW_DBLK_WRRSP_CNT) & (0xfff << 16)) {
++			if (time_after(jiffies, timeout))
++				break;
++		}
++
++		timeout = jiffies + HZ / 100;
+ 		while (READ_VREG(DBLK_STATUS) & 1) {
+ 			if (time_after(jiffies, timeout)) {
+ 				WRITE_VREG(DBLK_CTRL, 3);
+@@ -0,23 +0,18 @@
+ 		AMVDEC_CLK_GATE_OFF(MDEC_CLK_DBLK);
+ 		timeout = jiffies + HZ / 100;
+ 
+-		while (READ_VREG(MC_STATUS0) & 1) {
++		while (READ_VREG(MDEC_PIC_DC_STATUS) != 0) {
+ 			if (time_after(jiffies, timeout)) {
+-				SET_VREG_MASK(MC_CTRL1, 0x9);
+-				CLEAR_VREG_MASK(MC_CTRL1, 0x9);
+-				READ_VREG(MC_STATUS0);
+-				READ_VREG(MC_STATUS0);
+-				READ_VREG(MC_STATUS0);
++				WRITE_VREG_BITS(MDEC_PIC_DC_CTRL, 1, 0, 1);
++				WRITE_VREG_BITS(MDEC_PIC_DC_CTRL, 0, 0, 1);
++				READ_VREG(MDEC_PIC_DC_STATUS);
++				READ_VREG(MDEC_PIC_DC_STATUS);
++				READ_VREG(MDEC_PIC_DC_STATUS);
+ 				break;
+ 			}
+ 		}
+-		AMVDEC_CLK_GATE_OFF(MC_CLK);
+-		timeout = jiffies + HZ / 100;
+-		while (READ_VREG(DCAC_DMA_CTRL) & 0x8000) {
+-			if (time_after(jiffies, timeout))
+-				break;
+-		}
+-		AMVDEC_CLK_GATE_OFF(IQIDCT_CLK);
++
++		AMVDEC_CLK_GATE_OFF(MDEC_CLK_PIC_DC);
+ 		/* AMVDEC_CLK_GATE_OFF(VLD_CLK); */
+ 	}
+ }
+diff --git a/drivers/frame_provider/decoder/utils/vdec.c b/drivers/frame_provider/decoder/utils/vdec.c
+--- a/drivers/frame_provider/decoder/utils/vdec.c
++++ b/drivers/frame_provider/decoder/utils/vdec.c
+@@ -0,6 +0,9 @@
+ 			if (time_after(jiffies, timeout))
+ 				break;
+ 		}
++
++		if (vdec_on(VDEC_1))
++			amvdec_disable();
+ 	} else if (hw == VDEC_INPUT_TARGET_HEVC) {
+ 		WRITE_VREG(HEVC_MPSR, 0);
+ 		WRITE_VREG(HEVC_CPSR, 0);

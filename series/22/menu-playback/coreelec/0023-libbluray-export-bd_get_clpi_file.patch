@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Tue, 8 Dec 2026 20:37:12 -0600
+Subject: [PATCH] libbluray: export bd_get_clpi_file
+
+The patch that adds bd_get_clpi_file declares it without BD_PUBLIC.
+The library does not export it, so a player cannot read the clip
+information of a dependent 3D view through the disc it opened.
+---
+ .../patches/all-002-add-3D-subtitle-depth-plane-info.patch      | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/packages/multimedia/libbluray/patches/all-002-add-3D-subtitle-depth-plane-info.patch b/packages/multimedia/libbluray/patches/all-002-add-3D-subtitle-depth-plane-info.patch
+--- a/packages/multimedia/libbluray/patches/all-002-add-3D-subtitle-depth-plane-info.patch
++++ b/packages/multimedia/libbluray/patches/all-002-add-3D-subtitle-depth-plane-info.patch
+@@ -0,7 +0,7 @@
+  
+  /** Testing/debugging: Parse clip information (CLPI) file */
+  BD_PUBLIC struct clpi_cl *bd_read_clpi(const char *clpi_file);
+-+const struct clpi_cl *bd_get_clpi_file(BLURAY *bd, const char *file);
+++BD_PUBLIC const struct clpi_cl *bd_get_clpi_file(BLURAY *bd, const char *file);
+  
+  /**
+   *
