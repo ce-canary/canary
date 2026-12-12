@@ -5,10 +5,9 @@ Subject: [PATCH] AMLCodec: flag VC-1 decode times only where pictures can
  reorder
 
 Without pts, VC-1 packets carry their decode time, and Kodi set
-KEYFRAME_PTS_ONLY for every such stream. The VC-1 decoder reads it to
-restamp anchors in display order. A WMV3 stream whose sequence header
-allows no B frames cannot reorder, so its decode times are its display
-times.
+KEYFRAME_PTS_ONLY for every such stream. A WMV3 stream whose sequence
+header allows no B frames cannot reorder, so its decode times are
+already its display times.
 ---
  xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp | 10 +++++++---
  1 file changed, 7 insertions(+), 3 deletions(-)

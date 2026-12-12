@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Thu, 10 Dec 2026 18:29:35 -0600
+Subject: [PATCH] DVDVideoCodecAmlogic: request double write for full stereo
+ h264
+
+A full side-by-side or top-and-bottom frame in frame packing shows its
+second eye on the second video layer, whose 3D path is set up for
+uncompressed frames only. When the H.264 decoder outputs compressed
+frames, the right eye is dark or striped.
+---
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  |  1 +
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.cpp  | 23 +++++++++++++++++++
+ 2 files changed, 24 insertions(+)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+@@ -0,6 +0,7 @@
+     case VFORMAT_H264:
+       am_private->gcodec.format = VIDEO_DEC_FORMAT_H264;
+       am_private->gcodec.param  = (void*)EXTERNAL_PTS;
++      doubleWriteKey = "mh264_double_write_mode";
+       // h264 in an avi file
+       if (m_hints.ptsinvalid)
+         am_private->gcodec.param = (void*)(EXTERNAL_PTS | SYNC_OUTSIDE);
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+@@ -0,9 +0,11 @@
+ #include "utils/HDRCapabilities.h"
+ #include "utils/log.h"
+ #include "settings/AdvancedSettings.h"
++#include "settings/DisplaySettings.h"
+ #include "settings/Settings.h"
+ #include "settings/SettingsComponent.h"
+ #include "threads/Thread.h"
++#include "windowing/GraphicContext.h"
+ #include "windowing/WinSystem.h"
+ #include "windowing/amlogic/WinSystemAmlogic.h"
+ 
+@@ -0,6 +0,27 @@
+       else
+         m_pFormatName = "am-h264";
+ 
++      // the 3d path of the second video layer is set up for uncompressed frames only, and the
++      // stereo mode of a file can still be chosen during playback
++      if (const int eyeHeight{
++              std::max(aml_full_stereo_eye_height("left_right", m_hints.width, m_hints.height),
++                       aml_full_stereo_eye_height("top_bottom", m_hints.width, m_hints.height))};
++          eyeHeight > 0)
++      {
++        const CDisplaySettings& displaySettings{CDisplaySettings::GetInstance()};
++
++        for (size_t i = RES_DESKTOP; i < displaySettings.ResolutionInfoSize(); ++i)
++        {
++          const RESOLUTION_INFO& info{
++              displaySettings.GetResolutionInfo(static_cast<RESOLUTION>(i))};
++          if ((info.dwFlags & D3DPRESENTFLAG_MODE3DFP) && info.iScreenHeight == eyeHeight)
++          {
++            m_doubleWriteMode = 0x10;
++            break;
++          }
++        }
++      }
++
+       // if we have SD PAL content assume it is widescreen
+       // correct aspect ratio will be detected later anyway
+       if (m_hints.width == 720 && m_hints.height == 576 && m_hints.aspect == 0.0)

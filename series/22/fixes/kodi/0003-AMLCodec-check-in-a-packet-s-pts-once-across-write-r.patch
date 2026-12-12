@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sat, 12 Dec 2026 00:27:52 -0600
+Subject: [PATCH] AMLCodec: check in a packet's pts once across write retries
+
+write_av_packet never clears newflag, so a packet the codec takes in
+more than one call checks in its pts and writes its header again on
+each retry. The pts server then holds a second record for the same
+picture, and VC-1 and DivX 3 streams get a second frame header ahead
+of the rest of the frame data.
+---
+ xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+@@ -0,7 +0,7 @@
+             CLog::Log(LOGDEBUG, "[{}]write header failed!", __FUNCTION__);
+             return PLAYER_WR_FAILED;
+         }
+-        //pkt->newflag = 0;
++        pkt->newflag = 0;
+     }
+ 
+     buf = pkt->data;
+@@ -0,6 +0,7 @@
+   }
+ 
+   am_private->am_pkt.isvalid    = 1;
++  am_private->am_pkt.newflag    = 1;
+   am_private->am_pkt.avduration = 0;
+ 
+   // handle pts

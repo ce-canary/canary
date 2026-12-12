@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Thu, 10 Dec 2026 14:46:34 -0600
+Subject: [PATCH] video_sink: read the MVC right eye from picture 0 in 3d
+ output
+
+In MVC top-bottom 3D the right eye shows the first row stretched. The
+per-vsync 3D switch sets VD2 to the picture VD1 does not read, as for
+single-picture formats. For MVC, VD2's picture 0 holds the right eye
+and its picture 1 has an empty window outside frame packing.
+---
+ drivers/media/video_sink/video_hw.c | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/video_sink/video_hw.c b/drivers/media/video_sink/video_hw.c
+--- a/drivers/media/video_sink/video_hw.c
++++ b/drivers/media/video_sink/video_hw.c
+@@ -0,13 +0,17 @@
+ 	if ((process_3d_type & MODE_3D_OUT_TB) ||
+ 	    (process_3d_type & MODE_3D_OUT_LR) ||
+ 	    is_3d_fp_output(process_3d_type)) {
++		/* mvc reads picture 0 on both: vd2 canvas0 holds the right eye */
++		/* and picture 1 is empty outside frame packing */
++		u32 pic1_psel = (dispbuf->type & VIDTYPE_MVC) ? 0 : 0x4000000;
++
+ 		if (cur_frame_par->vpp_2pic_mode & VPP_PIC1_FIRST) {
+ 			cur_dev->rdma_func[vpp_index].rdma_wr
+ 				(vd_mif_reg->vd_if0_luma_psel,
+-				0x4000000);
++				pic1_psel);
+ 			cur_dev->rdma_func[vpp_index].rdma_wr
+ 				(vd_mif_reg->vd_if0_chroma_psel,
+-				0x4000000);
++				pic1_psel);
+ 			cur_dev->rdma_func[vpp_index].rdma_wr
+ 				(vd2_mif_reg->vd_if0_luma_psel, 0);
+ 			cur_dev->rdma_func[vpp_index].rdma_wr
+@@ -0,10 +0,10 @@
+ 				(vd_mif_reg->vd_if0_chroma_psel, 0);
+ 			cur_dev->rdma_func[vpp_index].rdma_wr
+ 				(vd2_mif_reg->vd_if0_luma_psel,
+-				0x4000000);
++				pic1_psel);
+ 			cur_dev->rdma_func[vpp_index].rdma_wr
+ 				(vd2_mif_reg->vd_if0_chroma_psel,
+-				0x4000000);
++				pic1_psel);
+ 		}
+ 	}
+ 

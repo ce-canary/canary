@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sat, 12 Dec 2026 02:17:30 -0600
+Subject: [PATCH] vvc1: stamp decode-time pictures from their records in packet
+ order
+
+Decode-time stamps (KEYFRAME_PTS_ONLY), as from MKV VfW and AVI, are
+looked up by offset. An anchor shown after the B pictures behind it
+keeps its own decode time, and a skipped P leaves its record unused.
+The ucode can report an offset before the picture's record, so the
+lookup misses or takes another packet's time.
+---
+ drivers/frame_provider/decoder/vc1/vvc1.c | 26 +++++++++++++++++++++--
+ 1 file changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/frame_provider/decoder/vc1/vvc1.c b/drivers/frame_provider/decoder/vc1/vvc1.c
+--- a/drivers/frame_provider/decoder/vc1/vvc1.c
++++ b/drivers/frame_provider/decoder/vc1/vvc1.c
+@@ -0,6 +0,7 @@
+ static u32 buf_size = 32 * 1024 * 1024;
+ static u32 buf_offset;
+ static u32 avi_flag;
++static u32 dts_stamps;
+ static u32 unstable_pts_debug;
+ static u32 unstable_pts;
+ static u32 vvc1_ratio;
+@@ -0,6 +0,12 @@
+ 		hw->ref_use[hw->refs[0]]--; 	//old ref0 unused
+ 		hw->refs[0] = hw->refs[1];
+ 		hw->refs[1] = index;
++		/* with decode stamps an anchor takes its releasing packet's decode time */
++		if (dts_stamps && !hw->held_released && hw->pics[index].pts_valid) {
++			hw->pics[hw->refs[0]].pts = hw->pics[index].pts;
++			hw->pics[hw->refs[0]].pts64 = hw->pics[index].pts64;
++			hw->pics[hw->refs[0]].pts_valid = 1;
++		}
+ 		/* a skip already showed the held anchor */
+ 		index = hw->held_released ? hw->vf_buf_num_used : hw->refs[0];
+ 	}
+@@ -0,10 +0,15 @@
+ 
+ 		if (pts_by_offset) {
+ 			offset = READ_VREG(VC1_OFFSET_REG);
+-			if (pts_lookup_offset_us64(
++			if (dts_stamps)
++				ret = pts_pop_offset_us64(PTS_TYPE_VIDEO,
++					offset, &pts, &pts_us64);
++			else
++				ret = pts_lookup_offset_us64(
+ 					PTS_TYPE_VIDEO,
+ 					offset, &pts, &frame_size,
+-					0, &pts_us64) == 0) {
++					0, &pts_us64);
++			if (ret == 0) {
+ 				hw->pics[hw->decoding_index].pts_valid = 1;
+ 				hw->pics[hw->decoding_index].pts = pts;
+ 				hw->pics[hw->decoding_index].pts64 = pts_us64;
+@@ -0,8 +0,16 @@
+ 			/* a skipped P is the next anchor in display order */
+ 			while (hw->skips_pending) {
+ 				hw->skips_pending--;
++				if (pts_by_offset && dts_stamps)
++					ret = pts_pop_offset_us64(PTS_TYPE_VIDEO,
++						offset, &pts, &pts_us64);
+ 				if (hw->refs[0] == -1 || hw->held_released)
+ 					continue;
++				if (pts_by_offset && dts_stamps) {
++					hw->pics[hw->refs[1]].pts = pts;
++					hw->pics[hw->refs[1]].pts64 = pts_us64;
++					hw->pics[hw->refs[1]].pts_valid = !ret;
++				}
+ 				prepare_display_buf(hw, &hw->pics[hw->refs[1]]);
+ 				hw->held_released = true;
+ 			}
+@@ -0,6 +0,8 @@
+ 	vvc1_ratio = (vvc1_amstream_dec_info.ratio >> DISP_RATIO_ASPECT_RATIO_BIT);
+ 
+ 	avi_flag = (unsigned long) vvc1_amstream_dec_info.param & 0x01;
++	/* decode times of a stream that can reorder (KEYFRAME_PTS_ONLY) */
++	dts_stamps = ((unsigned long) vvc1_amstream_dec_info.param & 0x100) >> 8;
+ 
+ 	unstable_pts = (((unsigned long) vvc1_amstream_dec_info.param & 0x40) >> 6);
+ 	if (unstable_pts_debug == 1) {

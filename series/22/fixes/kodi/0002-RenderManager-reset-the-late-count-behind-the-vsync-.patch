@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Fri, 11 Dec 2026 20:18:48 -0600
+Subject: [PATCH] RenderManager: reset the late count behind the vsync
+ presenter
+
+Behind the vsync presenter the early branch is skipped, and with it the
+reset of the late frame count on a vsync with no picture due. One stall
+then leaves the count above the tolerance limit for the rest of the
+file, and a picture due in the same vsync as the next is lost.
+---
+ xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+@@ -0,9 +0,12 @@
+ 
+     m_playerPort->UpdateRenderBuffers(m_queued.size(), m_discard.size(), m_free.size());
+   }
+-  else if (!combined && !m_presenting && renderPts > (nextFramePts - frametime))
++  else if (!combined && renderPts > (nextFramePts - frametime))
+   {
+     m_lateframes = 0;
++    // a picture released early to the vsync presenter is shown early
++    if (m_presenting)
++      return;
+     m_presentstep = PRESENT_FLIP;
+     m_presentsourcePast = m_presentsource;
+     m_presentsource = m_queued.front();

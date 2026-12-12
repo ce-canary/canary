@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Thu, 10 Dec 2026 18:26:08 -0600
+Subject: [PATCH] DVDVideoCodecAmlogic: separate double write from mv-hevc
+ pairing
+
+One member holds both the hevc double write mode and whether MV-HEVC
+views are paired, and only the hevc decoder is given the mode. No other
+stream can ask its decoder for a double write copy without also taking
+the MV-HEVC pairing behaviour.
+---
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  | 26 +++++++++++--------
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.h    |  8 +++---
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.cpp  | 21 ++++++++-------
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.h    |  2 +-
+ 4 files changed, 33 insertions(+), 24 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+@@ -0,7 +0,7 @@
+     if (holdKept && holdOwner == m_holdGen)
+     {
+       const HeldFormat format = GetHeldFormat(hints, m_output, m_processInfo.GetIsHdr10Plus(),
+-                                              m_hevcMvPairDoubleWrite != 0);
++                                              m_hevcMvPair);
+       const bool pictureTake =
+           heldPicture &&
+           (pictureDvHold ? RunsDolbyVision(hints, m_output) && !format.interlaced && !format.stereo
+@@ -0,7 +0,7 @@
+     am_private->video_format = VFORMAT_H264MVC;
+   }
+ 
+-  if (am_private->video_format != VFORMAT_H264MVC && !m_hevcMvPairDoubleWrite &&
++  if (am_private->video_format != VFORMAT_H264MVC && !m_hevcMvPair &&
+       (m_hints.stereo_mode == "block_lr" || m_hints.stereo_mode == "block_rl"))
+     m_hints.stereo_mode = "mono";
+ 
+@@ -0,6 +0,7 @@
+   // DEC_CONTROL_FLAG_DISABLE_FAST_POC
+   CSysfsPath("/sys/module/amvdec_h264/parameters/dec_control", 4);
+ 
++  const char* doubleWriteKey{nullptr};
+   switch(am_private->video_format)
+   {
+     default:
+@@ -0,6 +0,7 @@
+     case VFORMAT_HEVC:
+       am_private->gcodec.format = VIDEO_DEC_FORMAT_HEVC;
+       am_private->gcodec.param  = (void*)EXTERNAL_PTS;
++      doubleWriteKey = "hevc_double_write_mode";
+       if (m_hints.ptsinvalid)
+         am_private->gcodec.param = (void*)(EXTERNAL_PTS | SYNC_OUTSIDE);
+       if (am_private->gcodec.dec_mode == STREAM_TYPE_STREAM)
+@@ -0,14 +0,16 @@
+   m_dll->codec_init_para(&am_private->gcodec, &am_private->vcodec);
+ 
+   std::string config_data = GetHDRStaticMetadata(dv_enable);
+-  if (m_hevcMvPairDoubleWrite)
++  if (m_hevcMvPair)
+   {
+-    config_data += StringUtils::Format("{}hevc_mv_pair:{};hevc_double_write_mode:{}",
+-                                       config_data.empty() ? "" : ";", m_hevcMvPairPocOffset,
+-                                       m_hevcMvPairDoubleWrite);
++    config_data += StringUtils::Format("{}hevc_mv_pair:{}", config_data.empty() ? "" : ";",
++                                       m_hevcMvPairPocOffset);
+     m_hevcMvPairSwap = m_hevcMvPairBaseLeft != m_processInfo.GetVideoSettings().m_StereoInvert;
+     CSysfsPath(MVHEVC_SWAP_VIEWS, m_hevcMvPairSwap ? 1 : 0);
+   }
++  if (m_doubleWriteMode && doubleWriteKey)
++    config_data += StringUtils::Format("{}{}:{}", config_data.empty() ? "" : ";", doubleWriteKey,
++                                       m_doubleWriteMode);
+ 
+   if (!config_data.empty())
+   {
+@@ -0,7 +0,7 @@
+ 
+   Hold hold = Hold::NONE;
+   const HeldFormat format = GetHeldFormat(m_hints, m_output, m_processInfo.GetIsHdr10Plus(),
+-                                          m_hevcMvPairDoubleWrite != 0);
++                                          m_hevcMvPair);
+   const int dvMode =
+       dvEnabled ? AmlDisplay->aml_get_drmProperty("dv_mode", DRM_MODE_OBJECT_CRTC) : -1;
+   const bool dvOutputHold = m_outputModule == OutputModule::DV || dvMode == AMDV_OUTPUT_MODE_IPT ||
+@@ -0,7 +0,7 @@
+     update = true;
+   }
+ 
+-  if (m_hevcMvPairDoubleWrite)
++  if (m_hevcMvPair)
+   {
+     const bool swap = m_hevcMvPairBaseLeft != m_processInfo.GetVideoSettings().m_StereoInvert;
+     if (m_hevcMvPairSwap != swap)
+@@ -0,10 +0,10 @@
+       dst_rect.x2 *= 2.0f;
+     else if (videoStereoMode == "top_bottom" || videoStereoMode == "bottom_top")
+       dst_rect.y2 *= 2.0f;
+-    else if (m_hevcMvPairDoubleWrite)
++    else if (m_hevcMvPair)
+       dst_rect.y1 -= dst_rect.Height() * MVHEVC_ABOVE_LOWER_EYE / MVHEVC_EYE_HEIGHT;
+   }
+-  else if (m_guiStereoMode == RenderStereoMode::OFF && m_hevcMvPairDoubleWrite)
++  else if (m_guiStereoMode == RenderStereoMode::OFF && m_hevcMvPair)
+     dst_rect.y1 -= dst_rect.Height() * MVHEVC_ABOVE_LOWER_EYE / MVHEVC_EYE_HEIGHT;
+   else if (m_guiStereoMode == RenderStereoMode::SPLIT_VERTICAL)
+   {
+@@ -0,7 +0,7 @@
+   {
+     dst_rect.y1 = video_res_info.Overscan.top * display.Height() / gui.Height();
+     dst_rect.y2 = video_res_info.Overscan.bottom * display.Height() / gui.Height();
+-    if (m_hevcMvPairDoubleWrite)
++    if (m_hevcMvPair)
+       dst_rect.y1 -= dst_rect.Height() * MVHEVC_ABOVE_LOWER_EYE / MVHEVC_EYE_HEIGHT;
+   }
+   else if (m_guiStereoMode == RenderStereoMode::HARDWAREBASED)
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
+@@ -0,9 +0,10 @@
+   void          SendInputEnd();
+   bool          IsInputEnded() const { return m_inputEndSent; }
+   void          SetDoviZeroLevel5(bool value);
+-  void          SetHevcMvPair(int doubleWriteMode, int pocOffset)
++  void          SetDoubleWriteMode(int mode) { m_doubleWriteMode = mode; }
++  void          SetHevcMvPair(bool pair, int pocOffset)
+   {
+-    m_hevcMvPairDoubleWrite = doubleWriteMode;
++    m_hevcMvPair = pair;
+     m_hevcMvPairPocOffset = pocOffset;
+     m_hevcMvPairBaseLeft = true;
+   }
+@@ -0,7 +0,8 @@
+   bool             m_vadj1_enabled = false;
+   RESOLUTION       m_video_res = RES_INVALID;
+   bool             m_fullStereoFramePacking = false;
+-  int              m_hevcMvPairDoubleWrite{0};
++  int              m_doubleWriteMode{0};
++  bool             m_hevcMvPair{false};
+   int              m_hevcMvPairPocOffset{0};
+   bool             m_hevcMvPairSwap{false};
+   std::atomic<bool> m_hevcMvPairBaseLeft{true};
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+@@ -0,12 +0,14 @@
+               ->aml_display_support_3d())
+       {
+         if (m_hints.width == 3840 && m_hints.height == 2160)
+-          m_hevcMvPairDoubleWrite = 4;
++          m_doubleWriteMode = 4;
+         else if (m_hints.width == 1920 && (m_hints.height == 1080 || m_hints.height == 1088))
+-          m_hevcMvPairDoubleWrite = 1;
++          m_doubleWriteMode = 1;
++        if (m_doubleWriteMode)
++          m_mvRewriter = std::make_unique<CHevcMultiviewRewriter>();
+       }
+       m_bitstream = new CBitstreamConverter();
+-      m_bitstream->SetKeepHevcLayers(m_hevcMvPairDoubleWrite != 0);
++      m_bitstream->SetKeepHevcLayers(m_mvRewriter != nullptr);
+       m_bitstream->Open(m_hints.codec, m_hints.extradata.GetData(), m_hints.extradata.GetSize(), true);
+       if (!m_bitstream->NeedConvert())
+         m_bitstream->ResetStartDecode();
+@@ -0,10 +0,9 @@
+       m_hints.extradata = FFmpegExtraData(m_bitstream->GetExtraSize());
+       memcpy(m_hints.extradata.GetData(), m_bitstream->GetExtraData(), m_hints.extradata.GetSize());
+ 
+-      if (m_hevcMvPairDoubleWrite)
++      if (m_mvRewriter)
+       {
+         m_hevcBaseExtraData = FFmpegExtraData(hints.extradata.GetData(), hints.extradata.GetSize());
+-        m_mvRewriter = std::make_unique<CHevcMultiviewRewriter>();
+         if (m_mvRewriter->Open(m_hints.extradata.GetData(), m_hints.extradata.GetSize(),
+                                m_mvBuffer))
+         {
+@@ -0,7 +0,8 @@
+   }
+ 
+   m_Codec->SetDoviZeroLevel5(zeroLevel5);
+-  m_Codec->SetHevcMvPair(m_hevcMvPairDoubleWrite,
++  m_Codec->SetDoubleWriteMode(m_doubleWriteMode);
++  m_Codec->SetHevcMvPair(m_mvRewriter != nullptr,
+                          m_mvRewriter ? m_mvRewriter->GetViewPocOffset() : 0);
+   m_Codec->ClaimHold();
+   if (m_bitstream)
+@@ -0,7 +0,7 @@
+   m_mvRewriter.reset();
+   m_mvRewriterFailed = false;
+   m_mvStartRejected = false;
+-  m_hevcMvPairDoubleWrite = 0;
++  m_doubleWriteMode = 0;
+ 
+   m_opened = false;
+ }
+@@ -0,7 +0,8 @@
+             CLog::Log(LOGWARNING, "CDVDVideoCodecAmlogic::{}: MV-HEVC stream not supported, playing the base view",
+                       __FUNCTION__);
+             PlayHevcBaseView();
+-            m_Codec->SetHevcMvPair(0, 0);
++            m_Codec->SetDoubleWriteMode(0);
++            m_Codec->SetHevcMvPair(false, 0);
+             return AddData(packet);
+           }
+           if (!m_mvStartRejected)
+@@ -0,7 +0,7 @@
+ void CDVDVideoCodecAmlogic::PlayHevcBaseView()
+ {
+   m_mvRewriter.reset();
+-  m_hevcMvPairDoubleWrite = 0;
++  m_doubleWriteMode = 0;
+   m_bitstream->Close();
+   m_bitstream->SetKeepHevcLayers(false);
+   m_bitstream->Open(m_hints.codec, m_hevcBaseExtraData.GetData(), m_hevcBaseExtraData.GetSize(),
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
+@@ -0,7 +0,7 @@
+   std::vector<uint8_t> m_frameNumBuffer;
+   std::unique_ptr<CHevcMultiviewRewriter> m_mvRewriter;
+   std::vector<uint8_t> m_mvBuffer;
+-  int m_hevcMvPairDoubleWrite{0};
++  int m_doubleWriteMode{0};
+   FFmpegExtraData m_hevcBaseExtraData;
+   bool m_mvRewriterFailed{false};
+   bool m_mvStartRejected{false};

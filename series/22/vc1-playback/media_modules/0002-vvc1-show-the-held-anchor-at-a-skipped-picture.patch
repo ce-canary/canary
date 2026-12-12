@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sat, 12 Dec 2026 02:17:25 -0600
+Subject: [PATCH] vvc1: show the held anchor at a skipped picture
+
+A skipped P is the next anchor in display order. The held anchor was
+shown only at the next decoded anchor, after the B pictures decoded
+behind the skip.
+---
+ drivers/frame_provider/decoder/vc1/vvc1.c | 26 ++++++++++++++++++++---
+ 1 file changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/frame_provider/decoder/vc1/vvc1.c b/drivers/frame_provider/decoder/vc1/vvc1.c
+--- a/drivers/frame_provider/decoder/vc1/vvc1.c
++++ b/drivers/frame_provider/decoder/vc1/vvc1.c
+@@ -0,6 +0,8 @@
+ 	u32 pre_parser_wr_ptr;
+ 
+ 	s32 refs[2];
++	bool held_released;
++	u32 skips_pending;
+ 
+ 	s32 ref_use[FRAME_BUFFER_NUM_MAX];
+ 	s32 buf_use[FRAME_BUFFER_NUM_MAX];
+@@ -0,8 +0,10 @@
+ 		hw->ref_use[hw->refs[0]]--; 	//old ref0 unused
+ 		hw->refs[0] = hw->refs[1];
+ 		hw->refs[1] = index;
+-		index = hw->refs[0];
++		/* a skip already showed the held anchor */
++		index = hw->held_released ? hw->vf_buf_num_used : hw->refs[0];
+ 	}
++	hw->held_released = false;
+ 	vc1_print(0, VC1_DEBUG_DETAIL,"%s: hw->refs[0] = %d, hw->refs[1] = %d\n", __func__, hw->refs[0], hw->refs[1]);
+ 	return index;
+ }
+@@ -0,8 +0,8 @@
+ {
+ 	int i;
+ 
+-	/* an interlaced picture takes two vframes */
+-	if (kfifo_len(&newframe_q) < 2)
++	/* a picture and the held anchor at a skip can go out together, two vframes each */
++	if (kfifo_len(&newframe_q) < 4)
+ 		return INVALID_IDX;
+ 
+ 	for (i = 0; i < hw->vf_buf_num_used; i++) {
+@@ -0,6 +0,8 @@
+ 	hw->slot_buf[slot] = index;
+ 	hw->pics[index].slot = slot;
+ 	hw->target_outstanding = true;
++	/* skips are counted per bound decode: an abandoned binding drops its count */
++	hw->skips_pending = 0;
+ 	canvas1_info = (index2canvas(index) << 8) | slot;
+ 	vc1_print(0, VC1_DEBUG_DETAIL,"%s: decoding_index %d, buf_use %d, canvas1_info 0x%x\n",
+ 		__func__, index, hw->buf_use[hw->decoding_index], canvas1_info);
+@@ -0,6 +0,9 @@
+ 		return IRQ_HANDLED;
+ 	} else if (status_reg == DECODE_STATUS_PIC_SKIPPED) {//PIC Skipped
+ 		vc1_print(0, VC1_DEBUG_DETAIL, "%s: PIC_SKIPPED picture_type invalid\n", __func__);
++		/* the ucode reports a skipped P before the BUFFEROUT of the picture before it */
++		if (hw->target_outstanding)
++			hw->skips_pending++;
+ 		WRITE_VREG(DECODE_STATUS, 0);
+ 		return IRQ_HANDLED;
+ 	} else if (status_reg == DECODE_STATUS_BUF_INVALID) {
+@@ -0,6 +0,15 @@
+ 				}
+ 			}
+ 
++			/* a skipped P is the next anchor in display order */
++			while (hw->skips_pending) {
++				hw->skips_pending--;
++				if (hw->refs[0] == -1 || hw->held_released)
++					continue;
++				prepare_display_buf(hw, &hw->pics[hw->refs[1]]);
++				hw->held_released = true;
++			}
++
+ 			frame_dur = vvc1_amstream_dec_info.rate;
+ 			frame_width = vvc1_amstream_dec_info.width;
+ 			frame_height = vvc1_amstream_dec_info.height;
+@@ -0,11 +0,13 @@
+ #endif
+ 
+ 	memset(&frm, 0, sizeof(frm));
++	hw->skips_pending = 0;
+ 
+ 	if (!is_reset) {
+ 		is_irq_cancel = false;
+ 		hw->refs[0] = -1;
+ 		hw->refs[1] = -1;
++		hw->held_released = false;
+ 		hw->throw_pb_flag = 1;
+ 		hw->vf_buf_num_used = FRAME_BUFFER_NUM_MAX;
+ 		hw->frame_width = 0;

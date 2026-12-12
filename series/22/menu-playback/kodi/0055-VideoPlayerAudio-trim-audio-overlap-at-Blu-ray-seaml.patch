@@ -13,9 +13,9 @@ samples, while passthrough frames cannot be cut.
  xbmc/cores/VideoPlayer/DVDStreamInfo.cpp    |  2 +
  xbmc/cores/VideoPlayer/DVDStreamInfo.h      |  1 +
  xbmc/cores/VideoPlayer/VideoPlayer.cpp      |  2 +
- xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp | 61 +++++++++++++++++++++
- xbmc/cores/VideoPlayer/VideoPlayerAudio.h   |  2 +
- 5 files changed, 68 insertions(+)
+ xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp | 56 +++++++++++++++++++++
+ xbmc/cores/VideoPlayer/VideoPlayerAudio.h   |  1 +
+ 5 files changed, 62 insertions(+)
 
 diff --git a/xbmc/cores/VideoPlayer/DVDStreamInfo.cpp b/xbmc/cores/VideoPlayer/DVDStreamInfo.cpp
 --- a/xbmc/cores/VideoPlayer/DVDStreamInfo.cpp
@@ -62,43 +62,39 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp b/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp
 --- a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp
-@@ -0,6 +0,8 @@
-     SwitchCodecIfNeeded();
+@@ -0,6 +0,7 @@
  
    m_audioClock = DVD_NOPTS_VALUE;
+   m_hasAudioTimestamp = false;
 +  m_overlapLag = 0.0;
-+  m_overlapClock = false;
    m_stalled = m_messageQueue.GetPacketCount(CDVDMsg::DEMUXER_PACKET) == 0;
  
    m_prevsynctype = -1;
-@@ -0,6 +0,8 @@
+@@ -0,6 +0,7 @@
        // a stream that has stamped no frame yet starts where the player places it
        if (m_audioClock == DVD_NOPTS_VALUE)
          m_audioClock = pts + delay;
 +      m_overlapLag = 0.0;
-+      m_overlapClock = false;
        m_audioSink.SetSeekStart(resync.seekStart);
        if (m_speed != DVD_PLAYSPEED_PAUSE)
          m_audioSink.Resume();
-@@ -0,6 +0,8 @@
-       m_audioSink.Flush();
+@@ -0,6 +0,7 @@
        m_stalled = true;
        m_audioClock = DVD_NOPTS_VALUE;
+       m_hasAudioTimestamp = false;
 +      m_overlapLag = 0.0;
-+      m_overlapClock = false;
        audioframe.nb_frames = 0;
        m_syncState = IDVDStreamPlayer::SYNC_STARTING;
      }
-@@ -0,6 +0,8 @@
-       m_audioSink.Flush();
+@@ -0,6 +0,7 @@
        m_stalled = true;
        m_audioClock = DVD_NOPTS_VALUE;
+       m_hasAudioTimestamp = false;
 +      m_overlapLag = 0.0;
-+      m_overlapClock = false;
        audioframe.nb_frames = 0;
  
        if (sync)
-@@ -0,7 +0,57 @@
+@@ -0,6 +0,56 @@
      }
      else
      {
@@ -106,8 +102,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp b/xbmc/cores/VideoPlaye
 +      // frame cannot be cut, so passthrough carries the lag; a step under one 90 kHz tick is
 +      // rounding; only a clock that follows a frame's pts gives a step
 +      const double step = m_audioClock - audioframe.pts;
-+      if (m_overlapClock && m_streaminfo.bluray && m_syncState == IDVDStreamPlayer::SYNC_INSYNC &&
-+          m_speed == DVD_PLAYSPEED_NORMAL && std::abs(step) >= DVD_TIME_BASE / 90000.0)
++      if (m_hasAudioTimestamp && m_streaminfo.bluray &&
++          m_syncState == IDVDStreamPlayer::SYNC_INSYNC && m_speed == DVD_PLAYSPEED_NORMAL &&
++          std::abs(step) >= DVD_TIME_BASE / 90000.0)
 +      {
 +        const unsigned int rate = audioframe.format.m_sampleRate;
 +        if (!audioframe.passthrough && rate && step > 0 && step < 2 * audioframe.duration)
@@ -152,10 +149,8 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp b/xbmc/cores/VideoPlaye
 +        }
 +      }
        m_audioClock = audioframe.pts;
-+      m_overlapClock = true;
+       m_hasAudioTimestamp = true;
      }
- 
-     if (audioframe.format.m_sampleRate && m_streaminfo.samplerate != (int) audioframe.format.m_sampleRate)
 @@ -0,6 +0,7 @@
        {
          m_audioSink.SetSyncErrorCorrection(-correction);
@@ -164,24 +159,22 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp b/xbmc/cores/VideoPlaye
          CLog::Log(LOGDEBUG, LOGAUDIO, "CVideoPlayerAudio:: sync error correctiom:{:.3f}", correction / DVD_TIME_BASE);
        }
      }
-@@ -0,6 +0,8 @@
-   }
+@@ -0,6 +0,7 @@
  
    m_pAudioCodec = std::move(codec);
+   m_hasAudioTimestamp = false;
 +  m_overlapLag = 0.0;
-+  m_overlapClock = false;
  
    return true;
  }
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayerAudio.h b/xbmc/cores/VideoPlayer/VideoPlayerAudio.h
 --- a/xbmc/cores/VideoPlayer/VideoPlayerAudio.h
 +++ b/xbmc/cores/VideoPlayer/VideoPlayerAudio.h
-@@ -0,6 +0,8 @@
-   CDVDStreamInfo m_streaminfo;
+@@ -0,6 +0,7 @@
  
    double m_audioClock;
+   bool m_hasAudioTimestamp{false};
 +  double m_overlapLag{0.0}; // lag of the audio behind its pts carried across seamless joins
-+  bool m_overlapClock{false};
  
    CAudioSinkAE m_audioSink; // audio output device
    CDVDClock* m_pClock; // dvd master clock
