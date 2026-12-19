@@ -26,8 +26,8 @@ diff --git a/drivers/frame_provider/decoder/h265/vh265.c b/drivers/frame_provide
 +	check_pic_decoded_error(hevc, hevc->pic_decoded_lcu_idx);
 +	pic = get_pic_by_POC(hevc, hevc->curr_POC);
 +	hevc->curr_POC = INVALID_POC;
-+	hevc->m_pocRandomAccess = MAX_INT;
 +	flush_output(hevc, pic);
++	hevc->m_pocRandomAccess = MAX_INT;
 +	hevc->decoded_poc = INVALID_POC; /* already call flush_output */
 +	hevc->decoding_pic = NULL;
 +	clear_poc_flag(hevc);
