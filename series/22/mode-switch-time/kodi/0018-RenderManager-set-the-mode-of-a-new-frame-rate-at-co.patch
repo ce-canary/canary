@@ -1,0 +1,363 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Wed, 23 Dec 2026 21:28:35 -0600
+Subject: [PATCH] RenderManager: set the mode of a new frame rate at configure
+
+A live channel change keeps the renderer when only the rate differs,
+such as 1080p25 to 1080p50. The mode was then set after the first
+frame and cut the audio. With the rate in the hints, the audio start
+was not held for the new mode either. The render loop can take 90 ms
+to answer, too long to wait when the output stays the same.
+---
+ .../VideoRenderers/RenderManager.cpp          | 112 ++++++++++++------
+ .../VideoRenderers/RenderManager.h            |   4 +
+ xbmc/utils/AMLUtils.cpp                       |   5 +
+ xbmc/utils/AMLUtils.h                         |   2 +
+ xbmc/windowing/amlogic/WinSystemAmlogic.cpp   |  23 ++++
+ xbmc/windowing/amlogic/WinSystemAmlogic.h     |   9 +-
+ .../amlogic/WinSystemAmlogicGLESContext.cpp   |  13 +-
+ 7 files changed, 122 insertions(+), 46 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+@@ -0,24 +0,52 @@
+     if (m_pRenderer != nullptr && m_picture.IsSameParams(picture) && m_orientation == orientation &&
+         m_NumberBuffers == buffers && !m_pRenderer->ConfigChanged(picture))
+     {
+-      m_awaitConfigure = false;
++      // the hints of a new stream can have set its rate already
++      if (!m_awaitConfigure.exchange(false) && m_fps == fps)
++        return true;
++
+       if (m_fps != fps)
+-      {
+         CLog::Log(LOGDEBUG, "CRenderManager::Configure - framerate changed from {:4.2f} to {:4.2f}",
+                   m_fps, fps);
+-        m_fps = fps;
+-        m_pRenderer->SetFps(fps);
+-        m_bTriggerUpdateResolution = true;
+-        // Clear stale vsync/late-frame state from the old framerate; CheckEnableClockSync() will recalibrate on the next FrameMove on the main thread.
+-        m_clockSync.Reset();
+-        // an audio start sync stays held until the vsync thread has seen the new framerate
+-        if (m_presenting)
+-          m_dvdClock.GetVsyncPhase().SetVsyncPhasePending();
+-        else
+-          m_dvdClock.SetVsyncAdjust(0);
+-        m_dvdClock.GetVsyncPhase().SetPhasePeriod(0);
+-        m_lateframes = -1;
++      m_fps = fps;
++      m_pRenderer->SetFps(fps);
++      m_bTriggerUpdateResolution = true;
++
++      bool waitForSwitch = IsRefreshSwitchPending();
++      CGraphicContext& gfx = CServiceBroker::GetWinSystem()->GetGfxContext();
++      // with a stereo mode to set or leave, only the render loop knows the output mode
++      if (waitForSwitch && m_picture.stereoMode.empty() &&
++          gfx.GetStereoMode() == RenderStereoMode::OFF)
++      {
++        const RESOLUTION_INFO mode = gfx.GetResInfo(GetResolution());
++        // the kernel's answer can take a vsync
++        lock.unlock();
++        waitForSwitch = aml_mode_changes_output(mode);
++        lock.lock();
++        // no render loop ends the wait below once UnInit ran
++        if (!m_bRenderGUI)
++          return true;
+       }
++
++      // Clear stale vsync/late-frame state from the old framerate; CheckEnableClockSync() will recalibrate on the next FrameMove on the main thread.
++      m_clockSync.Reset();
++      // an audio start sync stays held until the vsync thread has seen the new framerate
++      if (m_presenting)
++        m_dvdClock.GetVsyncPhase().SetVsyncPhasePending();
++      else
++        m_dvdClock.SetVsyncAdjust(0);
++      m_dvdClock.GetVsyncPhase().SetPhasePeriod(0);
++      m_lateframes = -1;
++
++      if (!waitForSwitch)
++        return true;
++
++      // the render loop sets the mode before this picture is queued
++      m_stateEvent.Reset();
++      m_switchAtConfigure = true;
++      lock.unlock();
++      WaitForStateEvent();
++      m_switchAtConfigure = false;
+       return true;
+     }
+   }
+@@ -0,6 +0,21 @@
+     m_presentevent.notifyAll();
+   }
+ 
++  WaitForStateEvent();
++
++  // a configure still in progress holds m_statelock, wait for it and use its result
++  std::unique_lock lock(m_statelock);
++  if (m_renderState != STATE_CONFIGURED)
++  {
++    CLog::Log(LOGWARNING, "CRenderManager::Configure - failed to configure");
++    return false;
++  }
++
++  return true;
++}
++
++void CRenderManager::WaitForStateEvent()
++{
+   // a display mode switch or a delayed display reset the render loop runs meanwhile does not
+   // count against the timeout
+   const std::chrono::seconds timeout(m_render_timeout);
+@@ -0,20 +0,10 @@
+       deadline = std::max({deadline, m_switchEnd + timeout, aml_display_reset_end() + timeout});
+     if (deadline <= now)
+     {
+-      CLog::Log(LOGWARNING, "CRenderManager::Configure - timeout waiting for configure");
+-      break;
++      CLog::Log(LOGWARNING, "CRenderManager::Configure - timeout waiting for the render loop");
++      return;
+     }
+   }
+-
+-  // a configure still in progress holds m_statelock, wait for it and use its result
+-  std::unique_lock lock(m_statelock);
+-  if (m_renderState != STATE_CONFIGURED)
+-  {
+-    CLog::Log(LOGWARNING, "CRenderManager::Configure - failed to configure");
+-    return false;
+-  }
+-
+-  return true;
+ }
+ 
+ bool CRenderManager::Configure()
+@@ -0,7 +0,9 @@
+   if (m_renderState != STATE_CONFIGURED || m_switching)
+     return;
+ 
+-  CheckEnableClockSync();
++  // the clock sync is judged once the mode of the new rate is set
++  if (!m_switchAtConfigure)
++    CheckEnableClockSync();
+ 
+   std::unique_lock lock2(m_presentlock);
+   const int planeSource = m_planeSource;
+@@ -0,6 +0,8 @@
+ 
+ void CRenderManager::UpdateResolution()
+ {
++  // read once: a Configure sets it after its trigger
++  const bool switchAtConfigure = m_switchAtConfigure;
+   if (m_bTriggerUpdateResolution)
+   {
+     if (CServiceBroker::GetWinSystem()->GetGfxContext().IsFullScreenVideo() && CServiceBroker::GetWinSystem()->GetGfxContext().IsFullScreenRoot())
+@@ -0,12 +0,18 @@
+       bool switchNow = false;
+       {
+         std::unique_lock lock(m_statelock);
+-        switchNow = m_renderState == STATE_CONFIGURED && !m_awaitConfigure && IsSwitchGateOpen();
++        switchNow = m_renderState == STATE_CONFIGURED && !m_awaitConfigure &&
++                    (switchAtConfigure || IsSwitchGateOpen());
+       }
+       if (switchNow)
+-        SwitchResolution(false);
++        SwitchResolution(switchAtConfigure);
+     }
+   }
++  if (switchAtConfigure)
++  {
++    m_switchAtConfigure = false;
++    m_stateEvent.Set();
++  }
+ }
+ 
+ bool CRenderManager::IsSwitchGateOpen() const
+@@ -0,7 +0,8 @@
+     // first
+     std::unique_lock lock(m_statelock);
+     // a switch for a new stream runs at its Configure
+-    if (m_awaitConfigure || (!atConfigure && m_renderState == STATE_CONFIGURING))
++    if (m_awaitConfigure ||
++        (!atConfigure && (m_renderState == STATE_CONFIGURING || m_switchAtConfigure)))
+       return true;
+     fps = m_fps;
+     width = m_picture.iWidth;
+@@ -0,15 +0,15 @@
+   std::unique_lock lock(m_statelock);
+ 
+   // no lead while the render loop configures the renderer or switches the display mode
+-  if (m_renderState == STATE_CONFIGURING || m_switching)
++  if (m_renderState == STATE_CONFIGURING || m_switching || m_switchAtConfigure)
+     return {};
+ 
+   if (m_renderState != STATE_CONFIGURED || !m_pRenderer || m_pRenderer->GetPresentLatency() < 0)
+     return UNKNOWN_RELEASE_LEAD_MS;
+ 
+-  // no lead until the display mode of a pending refresh switch is applied. A start picture the
+-  // kernel took and reported as a frame opens the switch's gate by itself; any other start
+-  // switches after the pictures the clock releases
++  // no lead until the display mode of a pending refresh switch is applied. Only a switch that
++  // Configure does not wait for needs the gate: a start picture the kernel took and reported as a
++  // frame opens it by itself; any other start switches after the pictures the clock releases
+   const bool switchPending = IsRefreshSwitchPending();
+   const bool gateOpen = switchPending && IsSwitchGateOpen();
+ 
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+@@ -0,6 +0,8 @@
+   bool IsGuiLayer();
+ 
+   bool Configure();
++  //! Video thread: waits until the render loop has configured the renderer or applied the switch
++  void WaitForStateEvent();
+   void CreateRenderer();
+   void DeleteRenderer();
+ 
+@@ -0,6 +0,8 @@
+   //! Under m_statelock: set by a trigger that carries the stream rate (the hints at the open, or
+   //! a halved frame rate), cleared once the next picture reaches Configure or the stream closes
+   std::atomic_bool m_awaitConfigure{false};
++  //! The video thread waits in Configure for the render loop to apply the triggered switch
++  std::atomic_bool m_switchAtConfigure{false};
+   bool m_bRenderGUI = true;
+   bool m_renderedDebugOverlay = false;
+   bool m_renderDebug = false;
+diff --git a/xbmc/utils/AMLUtils.cpp b/xbmc/utils/AMLUtils.cpp
+--- a/xbmc/utils/AMLUtils.cpp
++++ b/xbmc/utils/AMLUtils.cpp
+@@ -0,6 +0,11 @@
+   return (StringUtils::EqualsNoCase(videostarted.Get<std::string>().value_or("0x0"), "0x1"));
+ }
+ 
++bool aml_mode_changes_output(const RESOLUTION_INFO& res)
++{
++  return static_cast<CWinSystemAmlogic*>(CServiceBroker::GetWinSystem())->ModeChangesOutput(res);
++}
++
+ bool aml_display_reset_pending()
+ {
+   return static_cast<CWinSystemAmlogic*>(CServiceBroker::GetWinSystem())->IsDisplayResetPending();
+diff --git a/xbmc/utils/AMLUtils.h b/xbmc/utils/AMLUtils.h
+--- a/xbmc/utils/AMLUtils.h
++++ b/xbmc/utils/AMLUtils.h
+@@ -0,6 +0,7 @@
+ }
+ 
+ class CDVDStreamInfo;
++struct RESOLUTION_INFO;
+ struct bd_clip;
+ using BLURAY_CLIP_INFO = bd_clip;
+ 
+@@ -0,6 +0,7 @@
+ };
+ AMLVideoOutput aml_video_output(const CDVDStreamInfo& source);
+ bool aml_video_started();
++bool aml_mode_changes_output(const RESOLUTION_INFO& res);
+ bool aml_display_reset_pending();
+ // when the last delayed display reset ended, the clock's epoch when none ran
+ std::chrono::steady_clock::time_point aml_display_reset_end();
+diff --git a/xbmc/windowing/amlogic/WinSystemAmlogic.cpp b/xbmc/windowing/amlogic/WinSystemAmlogic.cpp
+--- a/xbmc/windowing/amlogic/WinSystemAmlogic.cpp
++++ b/xbmc/windowing/amlogic/WinSystemAmlogic.cpp
+@@ -0,6 +0,29 @@
+   return ret;
+ }
+ 
++bool CWinSystemAmlogic::IsCurrentMode(const RESOLUTION_INFO& current,
++                                      const RESOLUTION_INFO& res) const
++{
++  const int fractionalRate = (res.fRefreshRate == floor(res.fRefreshRate)) ? 0 : 1;
++
++  return current.iWidth == res.iWidth && current.iHeight == res.iHeight &&
++         current.iScreenWidth == res.iScreenWidth && current.iScreenHeight == res.iScreenHeight &&
++         current.fRefreshRate == res.fRefreshRate &&
++         (current.dwFlags & D3DPRESENTFLAG_MODEMASK) == (res.dwFlags & D3DPRESENTFLAG_MODEMASK) &&
++         m_amlDisplay->aml_get_drmProperty("FRAC_RATE_POLICY", DRM_MODE_OBJECT_CONNECTOR) ==
++             fractionalRate &&
++         m_stereo_mode == m_gfxContext->GetStereoMode() &&
++         m_nativeGUI == CServiceBroker::GetSettingsComponent()->GetSettings()->GetBool(
++                            CSettings::SETTING_COREELEC_AMLOGIC_DISABLEGUISCALING);
++}
++
++bool CWinSystemAmlogic::ModeChangesOutput(const RESOLUTION_INFO& res) const
++{
++  RESOLUTION_INFO current;
++  return !m_amlDisplay->aml_get_native_resolution(&current) || !IsCurrentMode(current, res) ||
++         m_amlDisplay->aml_display_needs_modeset();
++}
++
+ bool CWinSystemAmlogic::DestroyWindow()
+ {
+   SetPresentationReady(false);
+diff --git a/xbmc/windowing/amlogic/WinSystemAmlogic.h b/xbmc/windowing/amlogic/WinSystemAmlogic.h
+--- a/xbmc/windowing/amlogic/WinSystemAmlogic.h
++++ b/xbmc/windowing/amlogic/WinSystemAmlogic.h
+@@ -0,6 +0,9 @@
+   float GetGuiSdrPeakLuminance() const override;
+   HDR_STATUS GetOSHDRStatus() override;
+ 
++  // whether a switch to this mode sets the output, for any thread
++  bool ModeChangesOutput(const RESOLUTION_INFO& res) const;
++
+   // prevent a stale renderer from restoring HDR GUI state owned by a newer session
+   virtual uint64_t ConfigureHdrGuiSession(uint64_t owner, int colorTransfer, bool dvGraphics) = 0;
+   virtual void ReleaseHdrGuiSession(uint64_t owner) = 0;
+@@ -0,6 +0,8 @@
+   bool IsDisplayResetPending() const { return m_delayDispReset.load(); }
+   std::chrono::steady_clock::time_point GetDisplayResetEnd() const { return m_dispResetEnd.load(); }
+ protected:
++  bool IsCurrentMode(const RESOLUTION_INFO& current, const RESOLUTION_INFO& res) const;
++
+   std::string m_framebuffer_name;
+   bool IsHotplugPending() const { return m_hotplugPending.load(); }
+   bool IsPresentationReady() const { return m_presentationReady; }
+@@ -0,7 +0,7 @@
+ 
+   EGLDisplay m_nativeDisplay;
+ 
+-  RenderStereoMode m_stereo_mode;
++  std::atomic<RenderStereoMode> m_stereo_mode;
+ 
+   std::atomic<bool> m_delayDispReset;
+   XbmcThreads::EndTime<> m_dispResetTimer;
+@@ -0,7 +0,7 @@
+   bool m_hotplug_mode_switch{false};
+   bool m_modeset_mode_switch{false};
+   bool m_presentationReady{false};
+-  bool m_nativeGUI;
++  std::atomic<bool> m_nativeGUI;
+   static std::unique_ptr<CAMLDisplay> m_amlDisplay;
+   std::unique_ptr<CAMLGBMUtils> m_amlGBMUtils{nullptr};
+   std::unique_ptr<KODI::UTILS::EGL::CEGLFence> m_eglFence{nullptr};
+diff --git a/xbmc/windowing/amlogic/WinSystemAmlogicGLESContext.cpp b/xbmc/windowing/amlogic/WinSystemAmlogicGLESContext.cpp
+--- a/xbmc/windowing/amlogic/WinSystemAmlogicGLESContext.cpp
++++ b/xbmc/windowing/amlogic/WinSystemAmlogicGLESContext.cpp
+@@ -0,22 +0,15 @@
+     "cur: iWidth: {:04d}, iHeight: {:04d}, iScreenWidth: {:04d}, iScreenHeight: {:04d}, fRefreshRate: {:02.2f}, dwFlags: {:02x}, nativeGUI: {}",
+     __FUNCTION__,
+     current_resolution.iWidth, current_resolution.iHeight, current_resolution.iScreenWidth, current_resolution.iScreenHeight,
+-    current_resolution.fRefreshRate, current_resolution.dwFlags, m_nativeGUI);
++    current_resolution.fRefreshRate, current_resolution.dwFlags, m_nativeGUI.load());
+   CLog::Log(LOGDEBUG, "CWinSystemAmlogicGLESContext::{}: "
+     "res: iWidth: {:04d}, iHeight: {:04d}, iScreenWidth: {:04d}, iScreenHeight: {:04d}, fRefreshRate: {:02.2f}, dwFlags: {:02x}, nativeGUI: {}",
+     __FUNCTION__,
+     res.iWidth, res.iHeight, res.iScreenWidth, res.iScreenHeight, res.fRefreshRate, res.dwFlags, nativeGUI);
+ 
+   // check if mode switch is needed
+-  if (current_resolution.iWidth == res.iWidth && current_resolution.iHeight == res.iHeight &&
+-      current_resolution.iScreenWidth == res.iScreenWidth &&
+-      current_resolution.iScreenHeight == res.iScreenHeight && m_bFullScreen == fullScreen &&
+-      current_resolution.fRefreshRate == res.fRefreshRate &&
+-      (current_resolution.dwFlags & D3DPRESENTFLAG_MODEMASK) ==
+-          (res.dwFlags & D3DPRESENTFLAG_MODEMASK) &&
+-      m_bWindowCreated && nativeGUI == m_nativeGUI &&
+-      !force_mode_switch_by_hotplug && !force_mode_switch_by_fractional_rate &&
+-      !force_mode_switch_by_stereo_mode)
++  if (IsCurrentMode(current_resolution, res) && m_bFullScreen == fullScreen && m_bWindowCreated &&
++      !force_mode_switch_by_hotplug)
+   {
+     // the kernel decides the link colour attrs and whether a change of them needs a re-enable
+     if (!m_amlDisplay->aml_display_needs_modeset())

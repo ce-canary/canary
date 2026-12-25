@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Wed, 23 Dec 2026 11:35:30 -0600
+Subject: [PATCH] ActiveAE: stay suspended at a settings change
+
+A settings change while the engine is suspended opens the sink again,
+before the display is back or the system has resumed. The engine has
+then left the suspend, so the resume gets no reply and times out.
+---
+ xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+@@ -0,6 +0,11 @@
+           // the caller resumes playback once this returns
+           msg->Reply(CActiveAEControlProtocol::ACC);
+           return;
++        case CActiveAEControlProtocol::RECONFIGURE:
++          // the sink stays closed, the Configure that ends the suspend opens it with the settings
++          LoadSettings();
++          ChangeResamplers();
++          return;
+         case CActiveAEControlProtocol::DEVICECHANGE:
+         case CActiveAEControlProtocol::DEFAULTDEVICECHANGE:
+         case CActiveAEControlProtocol::DEVICECOUNTCHANGE:

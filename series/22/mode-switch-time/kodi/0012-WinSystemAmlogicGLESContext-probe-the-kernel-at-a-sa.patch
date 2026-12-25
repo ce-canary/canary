@@ -6,8 +6,8 @@ Subject: [PATCH] WinSystemAmlogicGLESContext: probe the kernel at a same-mode
 
 A new stream HDR type at an unchanged mode forces a CRTC re-enable,
 an UPDATE write and a link drop even when only the HDR packets change.
-A DV title after a dv2sdr title keeps the HDR type and gets no
-re-enable for its new colour attrs. The probe needs the meson_hdmi
+A DV title after a DV title played as SDR keeps the HDR type and gets
+no re-enable for its new colour attrs. Depends on the meson_hdmi
 connector check that flags a same-mode attr change.
 ---
  xbmc/windowing/amlogic/AMLDisplay.cpp         | 77 +++++++++++++++++--

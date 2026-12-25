@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Thu, 24 Dec 2026 01:12:01 -0600
+Subject: [PATCH] ActiveAE: keep a stream usable while it drains without a wait
+
+A drain ignores the player's clock, as its caller may have stopped it.
+A caller that does not wait plays on, so a stream resumed or reopened
+in its tail measured its start against a clock that stands still. Data
+added after such a drain was cut short by the drained message, and got
+its next buffers up to 100 ms late.
+---
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 21 +++++++++++++------
+ .../Engines/ActiveAE/ActiveAEStream.cpp       | 16 +++++++++++---
+ .../Engines/ActiveAE/ActiveAEStream.h         |  2 ++
+ 3 files changed, 30 insertions(+), 9 deletions(-)
+
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+@@ -0,9 +0,12 @@
+           DiscardSound(sound);
+           return;
+         case CActiveAEDataProtocol::DRAINSTREAM:
++          MsgStreamParameter *par;
+           CActiveAEStream *stream;
+-          stream = *(CActiveAEStream**)msg->data;
++          par = reinterpret_cast<MsgStreamParameter*>(msg->data);
++          stream = par->stream;
+           stream->m_drain = true;
++          stream->m_drainWait = par->parameter.int_par != 0;
+           stream->m_processingBuffers->SetDrain(true);
+           msg->Reply(CActiveAEDataProtocol::ACC);
+           stream->m_streamPort->SendInMessage(CActiveAEDataProtocol::STREAMDRAINED);
+@@ -0,8 +0,11 @@
+           m_state = AE_TOP_CONFIGURED_PLAY;
+           return;
+         case CActiveAEDataProtocol::DRAINSTREAM:
+-          stream = *(CActiveAEStream**)msg->data;
++          MsgStreamParameter *par;
++          par = reinterpret_cast<MsgStreamParameter*>(msg->data);
++          stream = par->stream;
+           stream->m_drain = true;
++          stream->m_drainWait = par->parameter.int_par != 0;
+           stream->m_processingBuffers->SetDrain(true);
+           m_extTimeout = 0ms;
+           m_state = AE_TOP_CONFIGURED_PLAY;
+@@ -0,7 +0,7 @@
+   {
+     if (stream->m_paused)
+       return true;
+-    if (stream->m_drain)
++    if (stream->m_drainWait)
+       return false;
+     if (!m_displayLost || !stream->m_pClock || stream->m_freed || !stream->m_pClock->IsClockHeld())
+       return false;
+@@ -0,10 +0,12 @@
+       if ((*it)->m_processingBuffers->IsDrained() &&
+           (*it)->m_processingSamples.empty())
+       {
+-        (*it)->m_streamPort->SendInMessage(CActiveAEDataProtocol::STREAMDRAINED);
+         (*it)->m_drain = false;
++        (*it)->m_drainWait = false;
+         (*it)->m_processingBuffers->SetDrain(false);
+         (*it)->m_started = false;
++        // the stream takes buffers again in the next pass
++        busy = true;
+ 
+         // set variables being polled via stream interface
+         std::unique_lock lock((*it)->m_streamLock);
+@@ -0,6 +0,7 @@
+         (*it)->m_streamDrained = true;
+         (*it)->m_streamDraining = false;
+         (*it)->m_streamFading = false;
++        (*it)->m_streamPort->SendInMessage(CActiveAEDataProtocol::STREAMDRAINED);
+       }
+     }
+   }
+@@ -0,7 +0,7 @@
+ 
+       // a start sync measures only against a running clock, and the silence an idle sink writes
+       // ahead of a start counts from its next buffer report
+-      if ((*it)->m_syncState != CAESyncInfo::SYNC_INSYNC && !(*it)->m_drain &&
++      if ((*it)->m_syncState != CAESyncInfo::SYNC_INSYNC && !(*it)->m_drainWait &&
+           ((*it)->m_pClock->IsClockPaused() ||
+            m_stats.GetSinkReports() == (*it)->m_syncSinkReports))
+       {
+@@ -0,7 +0,7 @@
+     double shift{0.0};
+     double startError{0.0};
+     const int syncPhaseId = stream->m_pClock->FollowSyncPhase(shift, phasePeriod);
+-    if (!stream->m_drain && (syncPhaseId == -1 || syncPhaseId != stream->m_syncPhaseId))
++    if (!stream->m_drainWait && (syncPhaseId == -1 || syncPhaseId != stream->m_syncPhaseId))
+     {
+       // held audio with a time, not measured late, waits behind silence for the measurement after
+       // the hold; audio without a time can never be measured, so it is muted as late
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.cpp
+@@ -0,6 +0,7 @@
+   }
+ 
+   m_streamIsFlushed = false;
++  m_streamDrained = false;
+ 
+   while(copied < frames)
+   {
+@@ -0,6 +0,13 @@
+         DecFreeBuffers();
+         continue;
+       }
++      else if (msg->signal == CActiveAEDataProtocol::STREAMDRAINED)
++      {
++        // a drain that was not waited for has ended
++        m_streamDrained = false;
++        msg->Release();
++        continue;
++      }
+       else
+       {
+         CLog::Log(LOGERROR, "CActiveAEStream::AddData - unknown signal");
+@@ -0,14 +0,16 @@
+ void CActiveAEStream::Drain(bool wait)
+ {
+   Message *msg;
+-  CActiveAEStream *stream = this;
++  MsgStreamParameter msgDrain;
++  msgDrain.stream = this;
++  msgDrain.parameter.int_par = wait;
+ 
+   m_streamDraining = true;
+   m_streamDrained = false;
+ 
+   Message *reply;
+-  if (m_streamPort->SendOutMessageSync(CActiveAEDataProtocol::DRAINSTREAM, &reply, 2s, &stream,
+-                                       sizeof(CActiveAEStream*)))
++  if (m_streamPort->SendOutMessageSync(CActiveAEDataProtocol::DRAINSTREAM, &reply, 2s, &msgDrain,
++                                       sizeof(MsgStreamParameter)))
+   {
+     bool success = reply->signal == CActiveAEDataProtocol::ACC ? true : false;
+     reply->Release();
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
+@@ -0,6 +0,8 @@
+   std::unique_ptr<CActiveAEDataProtocol> m_streamPort;
+   CEvent m_inMsgEvent;
+   bool m_drain;
++  // whether the caller waits for the drain, which then runs without the player's clock
++  bool m_drainWait{false};
+   bool m_paused;
+   bool m_started;
+   CAELimiter m_limiter;

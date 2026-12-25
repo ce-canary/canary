@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 11 Oct 2026 16:43:32 -0500
+Subject: [PATCH] VideoPlayer: show video when the start sync resyncs video
+
+At start the video player keeps decoding until it reads the resync, and
+can block waiting for a render buffer first. Only the resync handler
+shows video, and nothing is presented while video is hidden, so no
+buffer frees and the wait runs to its 500 ms timeout. The frames
+queued meanwhile are then dropped in one burst.
+---
+ xbmc/cores/VideoPlayer/VideoPlayer.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+--- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+@@ -0,6 +0,7 @@
+       m_CurrentVideo.syncState = IDVDStreamPlayer::SYNC_INSYNC;
+       m_CurrentVideo.avsync = CCurrentStream::AV_SYNC_NONE;
+       m_CurrentVideo.starttimePending = false;
++      m_renderManager.ShowVideo(true);
+       m_VideoPlayerVideo->SendMessage(
+           std::make_shared<CDVDMsgDouble>(CDVDMsg::GENERAL_RESYNC, m_clock.GetClock()), 1);
+       m_seekStart = false;
+@@ -0,6 +0,9 @@
+                                           CDVDMsg::GENERAL_RESYNC, SResyncMsg{clock, m_seekStart}),
+                                       1);
+       m_seekStart = false;
++      // the video thread may be blocked waiting for a buffer that only frees once video shows
++      if (m_VideoPlayerVideo->IsInited())
++        m_renderManager.ShowVideo(true);
+       m_VideoPlayerVideo->SendMessage(
+           std::make_shared<CDVDMsgDouble>(CDVDMsg::GENERAL_RESYNC, clock), 1);
+       SetCaching(CACHESTATE_DONE);

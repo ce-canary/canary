@@ -1,0 +1,185 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Wed, 23 Dec 2026 11:35:48 -0600
+Subject: [PATCH] ActiveAE: create a stream while the display is lost
+
+On an HDMI device the engine suspends while the display is lost and
+refuses a stream asked for meanwhile. The player asks once, so a title
+opened during a mode switch stays silent until a seek or stop. A flush
+clears the suspended flag, and a request then waits up to 10 s.
+---
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 59 ++++++++++---------
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.h   |  2 +-
+ .../Engines/ActiveAE/ActiveAEStream.h         |  2 +
+ 3 files changed, 34 insertions(+), 29 deletions(-)
+
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+@@ -0,7 +0,6 @@
+   m_sinkSampleRate = sampleRate;
+   m_bufferedSamples = 0;
+   m_bufferedPauseMs = 0;
+-  m_suspended = false;
+   m_encoderHeldTime = 0.0;
+   m_pcmOutput = pcm;
+ }
+@@ -0,6 +0,7 @@
+           return;
+         case CActiveAEControlProtocol::STREAMRESAMPLERATIO:
+           par = reinterpret_cast<MsgStreamParameter*>(msg->data);
++          par->stream->m_resampleRatio = par->parameter.double_par;
+           if (par->stream->m_processingBuffers)
+           {
+             par->stream->m_processingBuffers->SetRR(par->parameter.double_par, m_settings.atempoThreshold);
+@@ -0,18 +0,22 @@
+             SoundState st = {sound, 0};
+             m_sounds_playing.push_back(st);
+             m_extTimeout = 0ms;
+-            m_state = AE_TOP_CONFIGURED_PLAY;
++            if (m_state != AE_TOP_CONFIGURED_SUSPEND)
++              m_state = AE_TOP_CONFIGURED_PLAY;
+           }
+           return;
+         case CActiveAEDataProtocol::NEWSTREAM:
+           MsgStreamNew *streamMsg;
+           CActiveAEStream *stream;
+           streamMsg = reinterpret_cast<MsgStreamNew*>(msg->data);
+-          stream = CreateStream(streamMsg);
++          stream = m_extSuspended ? nullptr : CreateStream(streamMsg);
+           if(stream)
+           {
+             msg->Reply(CActiveAEDataProtocol::ACC, &stream, sizeof(CActiveAEStream*));
+             LoadSettings(&streamMsg->format);
++            // the Configure at the display reset makes the buffers
++            if (m_state == AE_TOP_CONFIGURED_SUSPEND)
++              return;
+             Configure();
+             if (!m_extError)
+             {
+@@ -0,7 +0,8 @@
+             m_extDrain = true;
+           }
+           m_extTimeout = 0ms;
+-          m_state = AE_TOP_CONFIGURED_PLAY;
++          if (m_state != AE_TOP_CONFIGURED_SUSPEND)
++            m_state = AE_TOP_CONFIGURED_PLAY;
+           return;
+         case CActiveAEDataProtocol::DRAINSTREAM:
+           MsgStreamParameter *par;
+@@ -0,26 +0,24 @@
+       gotMsg = true;
+       port = &m_sink.m_dataPort;
+     }
++    // check data port
++    else if ((!m_extDeferData || m_state == AE_TOP_CONFIGURED_SUSPEND) &&
++             m_dataPort.ReceiveOutMessage(&msg))
++    {
++      gotMsg = true;
++      port = &m_dataPort;
++    }
++    // stream data ports
+     else if (!m_extDeferData)
+     {
+-      // check data port
+-      if (m_dataPort.ReceiveOutMessage(&msg))
+-      {
+-        gotMsg = true;
+-        port = &m_dataPort;
+-      }
+-      // stream data ports
+-      else
++      std::list<CActiveAEStream*>::iterator it;
++      for (it = m_streams.begin(); it != m_streams.end(); ++it)
+       {
+-        std::list<CActiveAEStream*>::iterator it;
+-        for(it=m_streams.begin(); it!=m_streams.end(); ++it)
++        if ((*it)->m_streamPort->ReceiveOutMessage(&msg))
+         {
+-          if((*it)->m_streamPort->ReceiveOutMessage(&msg))
+-          {
+-            gotMsg = true;
+-            port = &m_dataPort;
+-            break;
+-          }
++          gotMsg = true;
++          port = &m_dataPort;
++          break;
+         }
+       }
+     }
+@@ -0,7 +0,7 @@
+         // if input format does not follow ffmpeg channel mask, we may need to remap channels
+         (*it)->InitRemapper();
+       }
+-      double resampleRatio = 1.0;
++      double resampleRatio = (*it)->m_resampleRatio;
+       std::deque<CSampleBuffer*> keptSamples;
+       if (initSink && (*it)->m_processingBuffers)
+       {
+@@ -0,7 +0,8 @@
+     stream->m_processingSamples.front()->Return();
+     stream->m_processingSamples.pop_front();
+   }
+-  stream->m_processingBuffers->Flush();
++  if (stream->m_processingBuffers)
++    stream->m_processingBuffers->Flush();
+   stream->m_streamPort->Purge();
+   stream->m_bufferedTime = 0.0;
+   m_stats.TakeSyncPaused(stream);
+@@ -0,6 +0,7 @@
+   // Synchronously reset servo state to prevent stale cache interaction.
+   // This MUST be done before m_stats.UpdateStream(stream) is called.
+   stream->m_resampleIntegral = 0.0;
++  stream->m_resampleRatio = 1.0;
+   if (stream->m_processingBuffers)
+   {
+     stream->m_processingBuffers->SetRR(1.0, m_settings.atempoThreshold);
+@@ -0,9 +0,10 @@
+   std::list<CActiveAEStream*>::iterator it;
+   for(it=m_streams.begin(); it!=m_streams.end(); ++it)
+   {
+-    (*it)->m_processingBuffers->ConfigureResampler(
+-        m_settings.normalizelevels, m_settings.stereoupmix, m_settings.resampleQuality,
+-        m_settings.mixSubLevel);
++    if ((*it)->m_processingBuffers)
++      (*it)->m_processingBuffers->ConfigureResampler(
++          m_settings.normalizelevels, m_settings.stereoupmix, m_settings.resampleQuality,
++          m_settings.mixSubLevel);
+   }
+ }
+ 
+@@ -0,9 +0,6 @@
+     return nullptr;
+   }
+ 
+-  if (IsSuspended())
+-    return NULL;
+-
+   //! @todo pass number of samples in audio packet
+ 
+   AEAudioFormat format = audioFormat;
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
+@@ -0,7 +0,7 @@
+   unsigned int m_sinkSampleRate;
+   AEDelayStatus m_sinkDelay;
+   std::atomic<unsigned int> m_sinkReports{0};
+-  bool m_suspended;
++  bool m_suspended{false};
+   AEAudioFormat m_sinkFormat;
+   bool m_pcmOutput;
+   bool m_sinkNeedIecPack{false};
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAEStream.h
+@@ -0,6 +0,8 @@
+   int m_profile;
+   int m_resampleMode;
+   double m_resampleIntegral;
++  // the ratio last asked for by the player, 1.0 after a flush, for the buffers Configure makes
++  double m_resampleRatio{1.0};
+   double m_clockSpeed;
+   enum AVMatrixEncoding m_matrixEncoding;
+   enum AVAudioServiceType m_audioServiceType;

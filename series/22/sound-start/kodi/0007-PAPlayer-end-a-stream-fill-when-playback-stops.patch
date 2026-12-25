@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Wed, 23 Dec 2026 11:35:11 -0600
+Subject: [PATCH] PAPlayer: end a stream fill when playback stops
+
+The job that queues a song fills its stream until it holds half its
+buffers. While the display is lost the engine takes no audio, so the
+fill waits for the display reset. A close on the application thread
+waits for the job, and the reset comes from the same thread.
+---
+ xbmc/cores/paplayer/PAPlayer.cpp | 10 +++++++++-
+ xbmc/cores/paplayer/PAPlayer.h   |  1 +
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/xbmc/cores/paplayer/PAPlayer.cpp b/xbmc/cores/paplayer/PAPlayer.cpp
+--- a/xbmc/cores/paplayer/PAPlayer.cpp
++++ b/xbmc/cores/paplayer/PAPlayer.cpp
+@@ -0,6 +0,12 @@
+ 
+   /* add the stream to the list */
+   std::unique_lock lock(m_streamsLock);
++  if (m_isClosing)
++  {
++    si->m_decoder.Destroy();
++    delete si;
++    return false;
++  }
+   m_streams.push_back(si);
+   //update the current stream to start playing the next track at the correct frame.
+   UpdateStreamInfoPlayNextAtFrame(m_currentStream, m_upcomingCrossfadeMS);
+@@ -0,7 +0,7 @@
+   }
+ 
+   /* fill the stream's buffer */
+-  while(si->m_stream->IsBuffering())
++  while (si->m_stream->IsBuffering() && !m_isClosing)
+   {
+     int status = si->m_decoder.GetStatus();
+     if (status == STATUS_ENDED   ||
+@@ -0,6 +0,7 @@
+   StopThread(true);//true - wait for end of thread
+ 
+   // wait for any pending jobs to complete
++  m_isClosing = true;
+   {
+     std::unique_lock lock(m_streamsLock);
+     while (m_jobCounter > 0)
+@@ -0,6 +0,7 @@
+       lock.lock();
+     }
+   }
++  m_isClosing = false;
+   CServiceBroker::GetDataCacheCore().Reset();
+   return true;
+ }
+diff --git a/xbmc/cores/paplayer/PAPlayer.h b/xbmc/cores/paplayer/PAPlayer.h
+--- a/xbmc/cores/paplayer/PAPlayer.h
++++ b/xbmc/cores/paplayer/PAPlayer.h
+@@ -0,6 +0,7 @@
+   StreamList          m_streams;             /* playing streams */
+   StreamList          m_finishing;           /* finishing streams */
+   int m_jobCounter = 0;
++  std::atomic_bool m_isClosing{false}; /* true while CloseFile waits for the jobs */
+   CEvent              m_jobEvent;
+   int64_t m_newForcedPlayerTime = -1;
+   int64_t m_newForcedTotalTime = -1;

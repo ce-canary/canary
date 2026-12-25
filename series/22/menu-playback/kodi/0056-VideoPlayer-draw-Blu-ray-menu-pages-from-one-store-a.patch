@@ -139,9 +139,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
    m_dvd.Clear();
    m_State.Clear();
 @@ -0,6 +0,7 @@
-   m_offset_pts = 0;
-   m_CurrentAudio.lastdts = DVD_NOPTS_VALUE;
    m_CurrentVideo.lastdts = DVD_NOPTS_VALUE;
+   m_CurrentAudio.dispTime = 0;
+   m_CurrentVideo.dispTime = 0;
 +  m_menuPlane->Clear();
  
    IPlayerCallback *cb = &m_callback;

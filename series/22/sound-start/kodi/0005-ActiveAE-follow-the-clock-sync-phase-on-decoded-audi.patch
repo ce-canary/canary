@@ -1,0 +1,161 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Wed, 23 Dec 2026 21:31:58 -0600
+Subject: [PATCH] ActiveAE: follow the clock sync phase on decoded audio
+
+The phase moves the clock the audio follows, by up to half a period when
+it is first read. The audio is not told, so a start measured before it
+keeps the error. For a change of the video delay, transcoded audio takes
+a new, muted start sync, although it is placed to the sample as PCM is.
+---
+ .../AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 37 ++++++++-----------
+ xbmc/cores/VideoPlayer/VsyncPhase.cpp         | 14 +++++--
+ xbmc/cores/VideoPlayer/VsyncPhase.h           |  5 ++-
+ 3 files changed, 30 insertions(+), 26 deletions(-)
+
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+@@ -0,9 +0,9 @@
+     return ret;
+   }
+ 
+-  // output other than PCM follows a phase shift only through a start sync, which measures it once;
++  // passthrough once heard follows a phase shift only through a start sync, which measures it once;
+   // a commit made while the stream is not in sync waits for it
+-  if (m_mode != MODE_PCM && stream->m_syncState == CAESyncInfo::AESyncState::SYNC_INSYNC &&
++  if (m_mode == MODE_RAW && stream->m_syncState == CAESyncInfo::AESyncState::SYNC_INSYNC &&
+       stream->m_pClock->TakeSyncShiftCommit())
+   {
+     stream->m_syncState = CAESyncInfo::AESyncState::SYNC_START;
+@@ -0,9 +0,8 @@
+   {
+     // the start sync measures against one published clock sync phase
+     double phasePeriod{0.0};
+-    double shift{0.0};
+     double startError{0.0};
+-    const int syncPhaseId = stream->m_pClock->FollowSyncPhase(shift, phasePeriod);
++    const int syncPhaseId = stream->m_pClock->FollowSyncPhase(stream->m_syncShift, phasePeriod);
+     if (!stream->m_drainWait && (syncPhaseId == -1 || syncPhaseId != stream->m_syncPhaseId))
+     {
+       // held audio with a time, not measured late, waits behind silence for the measurement after
+@@ -0,7 +0,8 @@
+       stream->m_seekStart = false;
+     }
+   }
+-  else if (stream->m_syncState == CAESyncInfo::AESyncState::SYNC_INSYNC && m_mode == MODE_PCM)
++  else if (m_mode != MODE_RAW || (stream->m_syncState == CAESyncInfo::AESyncState::SYNC_ADJUST &&
++                                  stream->m_silentSinceSyncStart))
+   {
+     // the clock moved by a known shift, so samples follow it exactly and no average spans it
+     double shift{0.0};
+@@ -0,23 +0,18 @@
+     stream->m_pClock->FollowSyncPhase(shift, period);
+     if (shift != stream->m_syncShift)
+     {
+-      stream->m_shiftPad += stream->m_syncShift - shift;
++      const double moved{stream->m_syncShift - shift};
+       stream->m_syncShift = shift;
+-      if (!stream->m_startHandedOver)
+-        stream->m_syncError.SetErrorInterval(stream->GetErrorInterval());
+-    }
+-  }
+-  else if (stream->m_syncState == CAESyncInfo::AESyncState::SYNC_ADJUST &&
+-           !stream->m_syncErrorBooked && m_mode == MODE_PCM)
+-  {
+-    // the error not yet booked is measured anew against the moved clock
+-    double shift{0.0};
+-    double period{0.0};
+-    stream->m_pClock->FollowSyncPhase(shift, period);
+-    if (shift != stream->m_syncShift)
+-    {
+-      stream->m_syncShift = shift;
+-      stream->m_syncError.SetErrorInterval(100ms);
++      if (stream->m_syncState == CAESyncInfo::AESyncState::SYNC_INSYNC)
++      {
++        stream->m_shiftPad += moved;
++        if (!stream->m_startHandedOver)
++          stream->m_syncError.SetErrorInterval(stream->GetErrorInterval());
++      }
++      else if (stream->m_syncErrorBooked)
++        stream->m_lastSyncError += moved;
++      else
++        stream->m_syncError.SetErrorInterval(100ms);
+     }
+   }
+ 
+diff --git a/xbmc/cores/VideoPlayer/VsyncPhase.cpp b/xbmc/cores/VideoPlayer/VsyncPhase.cpp
+--- a/xbmc/cores/VideoPlayer/VsyncPhase.cpp
++++ b/xbmc/cores/VideoPlayer/VsyncPhase.cpp
+@@ -0,11 +0,15 @@
+   // the lattice branch nearest to the phase held, averaged so off-lattice pictures barely move it
+   vsyncPhase += (step - m_phasePeriod * std::floor(step / m_phasePeriod + 0.5)) / m_readings;
+ 
++  // readers measure against one id, so a phase they have not seen gets a new one; it moves the
++  // clock they read, which is a shift for audio placed before it
++  if (m_readings == 1)
++  {
++    m_shift += -m_clock.m_vSyncAdjust - vsyncPhase;
++    m_generation++;
++  }
+   SetVsyncPhase(vsyncPhase);
+ 
+-  // readers measure against one id, so a phase they have not seen gets a new one
+-  if (m_state != State::PUBLISHED || m_epoch != m_clock.m_clockEpoch)
+-    m_generation++;
+   m_state = State::PUBLISHED;
+   m_epoch = m_clock.m_clockEpoch;
+   return -m_clock.m_vSyncAdjust;
+@@ -0,6 +0,7 @@
+   if (shift != 0)
+   {
+     m_shift += shift;
++    m_delayShifted = true;
+     m_generation++;
+     SetVsyncPhase(-m_clock.m_vSyncAdjust - shift);
+   }
+@@ -0,6 +0,7 @@
+   std::unique_lock lock(m_clock.m_critSection);
+ 
+   m_shiftFollowed = m_shift;
++  m_delayShifted = false;
+   m_shiftCommit = false;
+   shift = m_shift;
+   period = m_state == State::NONE || m_clock.m_speedAdjust != 0 ? 0.0 : m_phasePeriod;
+@@ -0,7 +0,7 @@
+ {
+   std::unique_lock lock(m_clock.m_critSection);
+ 
+-  m_shiftCommit = m_shift != m_shiftFollowed;
++  m_shiftCommit = m_delayShifted && m_shift != m_shiftFollowed;
+ }
+ 
+ bool CVsyncPhase::TakeVsyncShiftCommit()
+diff --git a/xbmc/cores/VideoPlayer/VsyncPhase.h b/xbmc/cores/VideoPlayer/VsyncPhase.h
+--- a/xbmc/cores/VideoPlayer/VsyncPhase.h
++++ b/xbmc/cores/VideoPlayer/VsyncPhase.h
+@@ -0,6 +0,7 @@
+   //! the display latency, minus the pts of the picture on screen, DVD_NOPTS_VALUE for none.
+   //! Returns the phase that holds: a running mean of the readings since the last restart,
+   //! the newest weighted at least as one of the 31 in the render manager's clock sync average.
++  //! The first of them is a shift the audio follows.
+   //! A phase not read at the current epoch ends when no reading can come, so not while a vsync
+   //! has a `picture` to read; an ended one starts again from a reading only with `restart`. At a
+   //! whole phase period off, the clock and the phase move by it together.
+@@ -0,7 +0,7 @@
+   //! The display period and `whole` as set, without following the shift; false before a display
+   //! period is set and while the phase is pending or published at an older epoch
+   bool GetDisplayPeriod(double& period, bool& whole);
+-  //! Asks the audio to book the phase shifts it has not followed, if there are any
++  //! Asks the audio to book the phase shifts it has not followed, if a delay change made one
+   void CommitVsyncShift();
+   //! Whether a commit asked for since the audio last followed is still owed, once
+   bool TakeVsyncShiftCommit();
+@@ -0,5 +0,7 @@
+   // the sum of all phase shifts, and its value when the audio last followed it
+   double m_shift{0.0};
+   double m_shiftFollowed{0.0};
++  // whether a delay change made a shift since then
++  bool m_delayShifted{false};
+   bool m_shiftCommit{false};
+ };

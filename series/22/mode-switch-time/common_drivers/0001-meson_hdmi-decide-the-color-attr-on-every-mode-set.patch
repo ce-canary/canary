@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Portisch <hugo.portisch@yahoo.de>
+Date: Wed, 23 Dec 2026 22:33:59 -0600
+Subject: [PATCH] meson_hdmi: decide the color attr on every mode set
+
+No composer sets the color attr in CoreELEC, and it is not decided while
+the HDR policy follows the sink. A title converted between SDR and HDR
+then keeps the attr of the previous mode, such as the 8 bit of a DV
+title.
+---
+ drivers/drm/meson_hdmi.c | 7 ++-----
+ 1 file changed, 2 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/drm/meson_hdmi.c b/drivers/drm/meson_hdmi.c
+--- a/drivers/drm/meson_hdmi.c
++++ b/drivers/drm/meson_hdmi.c
+@@ -0,11 +0,8 @@
+ 		hdmitx_state->frac_rate_policy = common->frac_rate_policy;
+ 	}
+ 
+-	/*The recovery mode not have composer to set attr*/
+-	if ((!meson_crtc_state->uboot_mode_init && am_hdmi_info.recovery_mode) ||
+-	    (get_hdr_policy() == 1) || (get_amdv_policy() == AMDV_FORCE_OUTPUT_MODE))
+-		meson_hdmitx_decide_color_attr(common, meson_crtc_state,
+-						 attr, sequence_id);
++	meson_hdmitx_decide_color_attr(common, meson_crtc_state,
++				       attr, sequence_id);
+ 
+ 	build_hdmitx_attr_str(attr_str, attr->colorformat, attr->bitdepth);
+ 

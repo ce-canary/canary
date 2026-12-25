@@ -9,12 +9,12 @@ pass, which runs after the first frame is released. amvideo turns the
 layer on at the first frame only if it was enabled before, and a
 Dolby Vision start can wait a vsync while it is still off.
 ---
- .../VideoPlayer/VideoRenderers/BaseRenderer.h      |  2 ++
- .../VideoRenderers/HwDecRender/RendererAML.cpp     | 14 ++++++++++++++
- .../VideoRenderers/HwDecRender/RendererAML.h       |  2 ++
- .../VideoPlayer/VideoRenderers/RenderManager.cpp   | 12 ++++++++++--
- .../VideoPlayer/VideoRenderers/RenderManager.h     |  3 ++-
- 5 files changed, 30 insertions(+), 3 deletions(-)
+ .../VideoPlayer/VideoRenderers/BaseRenderer.h |  2 ++
+ .../HwDecRender/RendererAML.cpp               | 14 ++++++++++++++
+ .../VideoRenderers/HwDecRender/RendererAML.h  |  2 ++
+ .../VideoRenderers/RenderManager.cpp          | 19 ++++++++++++-------
+ .../VideoRenderers/RenderManager.h            |  3 ++-
+ 5 files changed, 32 insertions(+), 8 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h b/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/BaseRenderer.h
@@ -85,44 +85,61 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
        // the video thread waits for m_stateEvent, so no frame of this stream is queued yet
        const CGraphicContext& gfx = CServiceBroker::GetWinSystem()->GetGfxContext();
        if (gfx.IsFullScreenVideo() && gfx.IsFullScreenRoot())
--        SwitchResolution();
+-        SwitchResolution(true);
 +      {
-+        if (SwitchResolution())
++        if (SwitchResolution(true))
 +          m_pRenderer->PlaceConfiguredVideo();
 +      }
        StartPresentThread();
        // the release lead a waiter reads depends on whether the vsync presenter runs
        m_stateEvent.Set();
-@@ -0,16 +0,20 @@
+@@ -0,7 +0,7 @@
           std::chrono::system_clock::now() - m_videostarted > std::chrono::seconds(m_render_timeout);
  }
  
--void CRenderManager::SwitchResolution()
-+bool CRenderManager::SwitchResolution()
+-void CRenderManager::SwitchResolution(bool atConfigure)
++bool CRenderManager::SwitchResolution(bool atConfigure)
  {
-   const RenderStereoMode user_stereo_mode =
-     CServiceBroker::GetGUI()->GetStereoscopicsManager().GetStereoModeByUser();
-   STEREOSCOPIC_PLAYBACK_MODE playbackMode =
-     static_cast<STEREOSCOPIC_PLAYBACK_MODE>(CServiceBroker::GetSettingsComponent()->GetSettings()->GetInt(CSettings::SETTING_VIDEOPLAYER_STEREOSCOPICPLAYBACKMODE));
-+  bool deferred = false;
-   if (!m_picture.stereoMode.empty() && m_picture.stereoMode != "mono" &&
-       playbackMode == STEREOSCOPIC_PLAYBACK_MODE_ASK &&
-       user_stereo_mode == RenderStereoMode::UNDEFINED)
-+  {
-     m_bTriggerUpdateResolution = false;
-+    deferred = true;
-+  }
- 
-   if (m_bTriggerUpdateResolution &&
-     CServiceBroker::GetSettingsComponent()->GetSettings()->GetInt(CSettings::SETTING_VIDEOPLAYER_ADJUSTREFRESHRATE) != ADJUST_REFRESHRATE_OFF && m_fps > 0.0f)
+   // the output mode depends on the stereo mode, which the event thread may set too late
+   if (atConfigure)
 @@ -0,6 +0,7 @@
+   int height = 0;
+   std::string stereoMode;
+   StreamHdrType hdrType = StreamHdrType::HDR_TYPE_NONE;
++  bool deferred = false;
+   bool apply = false;
+   {
+     // the switch takes the rate with the trigger it consumes; a trigger set from here on asks
+@@ -0,16 +0,16 @@
+     std::unique_lock lock(m_statelock);
+     // a switch for a new stream runs at its Configure
+     if (m_awaitConfigure || (!atConfigure && m_renderState == STATE_CONFIGURING))
+-      return;
++      return true;
+     fps = m_fps;
+     width = m_picture.iWidth;
+     height = m_picture.iHeight;
+     stereoMode = m_picture.stereoMode;
+     hdrType = m_picture.hdrType;
+-    const bool ask = !stereoMode.empty() && stereoMode != "mono" &&
+-                     playbackMode == STEREOSCOPIC_PLAYBACK_MODE_ASK &&
+-                     user_stereo_mode == RenderStereoMode::UNDEFINED;
+-    apply = !ask && m_bTriggerUpdateResolution && adjust && fps > 0.0f;
++    deferred = !stereoMode.empty() && stereoMode != "mono" &&
++               playbackMode == STEREOSCOPIC_PLAYBACK_MODE_ASK &&
++               user_stereo_mode == RenderStereoMode::UNDEFINED;
++    apply = !deferred && m_bTriggerUpdateResolution && adjust && fps > 0.0f;
+     m_bTriggerUpdateResolution = false;
+     m_switching = apply;
    }
-   m_bTriggerUpdateResolution = false;
+@@ -0,6 +0,7 @@
+       m_pRenderer->WakeVsyncPresent();
+   }
    m_playerPort->VideoParamsChange();
 +  return !deferred;
  }
  
- void CRenderManager::TriggerUpdateResolution(float fps, int width, int height, std::string &stereomode)
+ void CRenderManager::TriggerUpdateResolution(float fps)
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
@@ -130,9 +147,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/
    //! Video-only tap: serve VIDEO capture requests from the just-presented frame.
    void ServiceVideoCaptures();
  
--  void SwitchResolution();
+-  void SwitchResolution(bool atConfigure);
 +  //! false when the switch waits for the user to pick a stereo mode
-+  bool SwitchResolution();
++  bool SwitchResolution(bool atConfigure);
    void UpdateLatencyTweak();
-   //! The picture gate of a refresh switch: software decode, or the hardware decoder has started
-   //! its output or timed out since the trigger
+   //! Under m_statelock: the picture gate of a refresh switch: software decode, or the hardware
+   //! decoder has started its output or timed out since the trigger

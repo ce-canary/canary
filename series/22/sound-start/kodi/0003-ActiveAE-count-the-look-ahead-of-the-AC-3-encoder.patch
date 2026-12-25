@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Wed, 23 Dec 2026 16:03:35 -0600
+Subject: [PATCH] ActiveAE: count the look-ahead of the AC-3 encoder
+
+The first 256 samples of an AC-3 stream are the overlap of its first
+transform, so encoded sound is 5.33 ms later than the samples. No delay
+counts it. The encoder reports a delay from a field ffmpeg does not
+set, and nothing reads it.
+---
+ xbmc/cores/AudioEngine/Encoders/AEEncoderFFmpeg.cpp  | 11 ++---------
+ xbmc/cores/AudioEngine/Encoders/AEEncoderFFmpeg.h    |  6 +-----
+ xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 10 +++++++++-
+ xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h   |  4 +++-
+ xbmc/cores/AudioEngine/Interfaces/AEEncoder.h        |  7 +++----
+ 5 files changed, 18 insertions(+), 20 deletions(-)
+
+diff --git a/xbmc/cores/AudioEngine/Encoders/AEEncoderFFmpeg.cpp b/xbmc/cores/AudioEngine/Encoders/AEEncoderFFmpeg.cpp
+--- a/xbmc/cores/AudioEngine/Encoders/AEEncoderFFmpeg.cpp
++++ b/xbmc/cores/AudioEngine/Encoders/AEEncoderFFmpeg.cpp
+@@ -0,8 +0,6 @@
+ 
+   m_CurrentFormat = format;
+   m_NeededFrames = format.m_frames;
+-  m_OutputRatio   = (double)m_NeededFrames / m_OutputSize;
+-  m_SampleRateMul = 1.0 / (double)m_CodecCtx->sample_rate;
+ 
+   CLog::Log(LOGINFO, "CAEEncoderFFmpeg::Initialize - {} encoder ready", m_CodecName);
+   return true;
+@@ -0,7 +0,6 @@
+ 
+ void CAEEncoderFFmpeg::Reset()
+ {
+-  m_BufferSize = 0;
+   if (m_fifo)
+     av_audio_fifo_reset(m_fifo);
+ }
+@@ -0,15 +0,11 @@
+   return m_fifo ? av_audio_fifo_size(m_fifo) : 0;
+ }
+ 
+-double CAEEncoderFFmpeg::GetDelay(unsigned int bufferSize)
++double CAEEncoderFFmpeg::GetDelay()
+ {
+   if (!m_CodecCtx)
+     return 0;
+ 
+-  int frames = m_CodecCtx->delay;
+-  if (m_BufferSize)
+-    frames += m_NeededFrames;
+-
+-  return ((double)frames + ((double)bufferSize * m_OutputRatio)) * m_SampleRateMul;
++  return static_cast<double>(m_CodecCtx->initial_padding) / m_CodecCtx->sample_rate;
+ }
+ 
+diff --git a/xbmc/cores/AudioEngine/Encoders/AEEncoderFFmpeg.h b/xbmc/cores/AudioEngine/Encoders/AEEncoderFFmpeg.h
+--- a/xbmc/cores/AudioEngine/Encoders/AEEncoderFFmpeg.h
++++ b/xbmc/cores/AudioEngine/Encoders/AEEncoderFFmpeg.h
+@@ -0,7 +0,7 @@
+ 
+   int Encode(uint8_t** in, int samples, uint8_t* out, int out_size) override;
+   int GetHeldSamples() override;
+-  double GetDelay(unsigned int bufferSize) override;
++  double GetDelay() override;
+ private:
+   unsigned int BuildChannelLayout(const int64_t ffmap, CAEChannelInfo& layout);
+ 
+@@ -0,10 +0,6 @@
+   AVCodecContext* m_CodecCtx;
+   AVAudioFifo* m_fifo{nullptr};
+   CAEChannelInfo m_Layout;
+-  int m_BufferSize = 0;
+-  int m_OutputSize = 0;
+-  double m_OutputRatio = 0.0;
+-  double m_SampleRateMul = 0.0;
+   unsigned int m_NeededFrames = 0;
+ };
+ 
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+@@ -0,7 +0,7 @@
+   const double buffered{m_pcmOutput
+                             ? samples / m_sinkSampleRate
+                             : samples * m_sinkFormat.m_streamInfo.GetDuration() / 1000};
+-  return buffered + m_bufferedPauseMs / 1000.0 + m_encoderHeldTime;
++  return buffered + m_bufferedPauseMs / 1000.0 + m_encoderHeldTime + m_encoderDelay;
+ }
+ 
+ unsigned int CEngineStats::GetSinkReports()
+@@ -0,6 +0,12 @@
+   return m_encoderHeldTime;
+ }
+ 
++void CEngineStats::SetEncoderDelay(double delay)
++{
++  std::unique_lock lock(m_lock);
++  m_encoderDelay = delay;
++}
++
+ void CEngineStats::SetSuspended(bool state)
+ {
+   std::unique_lock lock(m_lock);
+@@ -0,6 +0,7 @@
+         requestedDefaultDevice || !IsSameDevice(m_openedDriver, m_openedDevice, dev);
+     initSink = true;
+     m_stats.Reset(m_sinkFormat.m_sampleRate, m_mode == MODE_PCM);
++    m_stats.SetEncoderDelay(0.0);
+     m_sink.m_controlPort.SendOutMessage(CSinkControlProtocol::VOLUME, &m_volume, sizeof(float));
+ 
+     if (m_sinkRequestFormat.m_dataFormat != AE_FMT_RAW)
+@@ -0,6 +0,7 @@
+       else
+         outputFormat = m_encoderFormat;
+ 
++      m_stats.SetEncoderDelay(m_encoder->GetDelay());
+       outputFormat.m_channelLayout = m_encoderFormat.m_channelLayout;
+       outputFormat.m_frames = m_encoderFormat.m_frames;
+ 
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.h
+@@ -0,6 +0,7 @@
+   float GetMaxDelay() const;
+   float GetWaterLevel();
+   double GetEncoderHeldTime();
++  void SetEncoderDelay(double delay);
+   void SetSuspended(bool state);
+   void SetCurrentSinkFormat(const AEAudioFormat& SinkFormat);
+   void SetSinkCacheTotal(float time) { m_sinkCacheTotal = time; }
+@@ -0,6 +0,7 @@
+   int m_bufferedSamples;
+   int m_bufferedPauseMs{0};
+   double m_encoderHeldTime{0.0};
++  double m_encoderDelay{0.0};
+   unsigned int m_sinkSampleRate;
+   AEDelayStatus m_sinkDelay;
+   std::atomic<unsigned int> m_sinkReports{0};
+@@ -0,7 +0,7 @@
+     bool m_syncPaused{false};
+   };
+   std::vector<StreamStats> m_streamStats;
+-  // Output time in seconds of what the encoder holds and the sink did not take yet
++  // Output time in seconds from the encoder's input to the sink's
+   double BufferedTime() const;
+ };
+ 
+diff --git a/xbmc/cores/AudioEngine/Interfaces/AEEncoder.h b/xbmc/cores/AudioEngine/Interfaces/AEEncoder.h
+--- a/xbmc/cores/AudioEngine/Interfaces/AEEncoder.h
++++ b/xbmc/cores/AudioEngine/Interfaces/AEEncoder.h
+@@ -0,10 +0,9 @@
+   virtual int GetHeldSamples() = 0;
+ 
+   /**
+-   * Get the delay in seconds
+-   * @param bufferSize how much encoded data the caller has buffered to add to the delay
+-   * @return the delay in seconds including any un-fetched encoded data
++   * Get the time by which the encoded sound is later than the samples, without the held samples
++   * @return the delay in seconds
+    */
+-  virtual double GetDelay(unsigned int bufferSize) = 0;
++  virtual double GetDelay() = 0;
+ };
+ 

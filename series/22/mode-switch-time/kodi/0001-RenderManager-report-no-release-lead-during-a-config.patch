@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Wed, 23 Dec 2026 21:27:14 -0600
+Subject: [PATCH] RenderManager: report no release lead during a configure
+
+While the render loop configures the renderer, and until the vsync
+presenter runs, the release lead reads as the 100 ms of a renderer that
+cannot report one. A clock start in that window takes it as the real
+lead, and the picture comes up out of sync with the audio.
+---
+ .../VideoPlayer/VideoRenderers/RenderManager.cpp      | 11 ++++++++++-
+ xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h |  8 +++++---
+ 2 files changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+@@ -0,8 +0,17 @@
+ 
+ std::optional<double> CRenderManager::GetReleaseLead()
+ {
++  // the render loop holds it until the vsync presenter of a new configuration runs
++  std::unique_lock threadLock(m_presentThreadLock, std::try_to_lock);
++  if (!threadLock)
++    return {};
++
+   std::unique_lock lock(m_statelock);
+ 
++  // no lead while the render loop configures the renderer or switches the display mode
++  if (m_renderState == STATE_CONFIGURING || m_switching)
++    return {};
++
+   if (m_renderState != STATE_CONFIGURED || !m_pRenderer || m_pRenderer->GetPresentLatency() < 0)
+     return UNKNOWN_RELEASE_LEAD_MS;
+ 
+@@ -0,7 +0,7 @@
+   const bool gateOpen = switchPending && IsSwitchGateOpen();
+ 
+   std::unique_lock lock2(m_presentlock);
+-  if ((switchPending && (m_startShowsAlone || gateOpen)) || m_switching || m_displayFpsStale)
++  if ((switchPending && (m_startShowsAlone || gateOpen)) || m_displayFpsStale)
+     return {};
+ 
+   return CalcReleaseLead(m_startSource);
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+@@ -0,8 +0,9 @@
+   /**
+    * The time in ms from the release of the start picture to its scan-out, without the video
+    * delay; 100 until a renderer is configured or when it does not know its present latency,
+-   * empty while a refresh switch is pending that can apply before the clock starts, or the
+-   * display fps is stale after a display reset
++   * empty while the render loop configures the renderer or switches the display mode, while a
++   * refresh switch is pending that can apply before the clock starts, or while the display fps
++   * is stale after a display reset
+    */
+   std::optional<double> GetReleaseLead();
+ 
+@@ -0,7 +0,8 @@
+   bool m_displayReset = false;
+ 
+   //! Held across every start and stop of the thread and the renderer deletes that follow;
+-  //! never taken by the thread itself or while holding another render manager lock
++  //! never taken by the thread itself or while holding another render manager lock.
++  //! GetReleaseLead only tries it
+   std::mutex m_presentThreadLock;
+   std::unique_ptr<CPresentThread> m_presentThread;
+   std::atomic_bool m_presenting{false};

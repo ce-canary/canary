@@ -73,8 +73,8 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.h b/xbmc/cores/VideoPlayer/Video
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.h
 +++ b/xbmc/cores/VideoPlayer/VideoPlayer.h
 @@ -0,6 +0,7 @@
-   bool TakeBlurayItemAbandoned();
    bool IsBlurayJumpPending() const;
+   void SendAudioInputEnd();
    bool PollBlurayEvents();
 +  std::optional<double> GetBlurayItemEnd() const;
    double GetBlurayPresentedTime();

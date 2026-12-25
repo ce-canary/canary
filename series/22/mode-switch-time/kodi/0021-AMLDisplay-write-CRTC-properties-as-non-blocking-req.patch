@@ -9,11 +9,11 @@ still waits for a vblank. The five to six writes at a DV open, among
 them enable_hdr10plus 1 and then 0, block the player for 217 to 290 ms
 before the decoder starts. The close writes cost about as much again.
 ---
- .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  |  63 +++----
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  |  63 ++++----
  .../VideoPlayer/DVDCodecs/Video/AMLCodec.h    |   5 +-
- xbmc/windowing/amlogic/AMLDisplay.cpp         | 154 +++++++++++++++++-
- xbmc/windowing/amlogic/AMLDisplay.h           |  27 +++
- 4 files changed, 215 insertions(+), 34 deletions(-)
+ xbmc/windowing/amlogic/AMLDisplay.cpp         | 153 +++++++++++++++++-
+ xbmc/windowing/amlogic/AMLDisplay.h           |  27 ++++
+ 4 files changed, 214 insertions(+), 34 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
@@ -425,14 +425,6 @@ diff --git a/xbmc/windowing/amlogic/AMLDisplay.cpp b/xbmc/windowing/amlogic/AMLD
        ret = (drmModeAtomicCommit(m_fd, req, DRM_MODE_ATOMIC_ALLOW_MODESET, NULL) == 0);
        if (!ret)
          CLog::Log(LOGDEBUG, "CAMLDRMUtils::{} - failed to set drmDevice mode: {}", __FUNCTION__, drmDevicemode->name);
-@@ -0,6 +0,7 @@
-   set_drmProp(m_crtc->crtc_id, "MODE_ID", DRM_MODE_OBJECT_CRTC, modeBlobId, req);
-   set_drmProp(m_crtc->crtc_id, "ACTIVE", DRM_MODE_OBJECT_CRTC, 1, req);
- 
-+  WaitCrtcRequests();
-   const int ret = drmModeAtomicCommit(m_fd, req, DRM_MODE_ATOMIC_TEST_ONLY | flags, nullptr);
-   drmModeAtomicFree(req);
- 
 diff --git a/xbmc/windowing/amlogic/AMLDisplay.h b/xbmc/windowing/amlogic/AMLDisplay.h
 --- a/xbmc/windowing/amlogic/AMLDisplay.h
 +++ b/xbmc/windowing/amlogic/AMLDisplay.h

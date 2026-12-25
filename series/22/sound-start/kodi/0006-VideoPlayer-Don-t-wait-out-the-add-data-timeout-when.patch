@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Martin Penkava <mpenkava1337@gmail.com>
+Date: Sun, 8 Nov 2026 16:43:17 +0100
+Subject: [PATCH] [VideoPlayer] Don't wait out the add-data timeout when
+ closing audio
+
+When the audio stream is closed without draining, the audio thread can
+be inside CAudioSinkAE::AddPacketsRenderer() retrying a sink that does
+not consume, e.g. while ActiveAE is suspended for a display reset after
+an HDR or refresh rate switch on stop. The abort flag is only set by
+Flush() after StopThread(), so the thread waits for its deadline of
+delay + frame duration + 2 s first.
+
+Abort adding packets before stopping the thread, as Flush() already
+does. The draining path is left alone so the last frame is not cut.
+---
+ xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp b/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp
+--- a/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayerAudio.cpp
+@@ -0,6 +0,10 @@
+   // send abort message to the audio queue
+   m_messageQueue.Abort();
+ 
++  // don't let the thread wait out its add-data timeout on a stalled sink
++  if (!bWait)
++    m_audioSink.AbortAddPackets();
++
+   CLog::Log(LOGINFO, "Waiting for audio thread to exit");
+ 
+   // shut down the adio_decode thread and wait for it

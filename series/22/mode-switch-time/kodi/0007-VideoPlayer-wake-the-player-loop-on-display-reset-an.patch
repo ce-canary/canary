@@ -138,9 +138,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
        }
  
 @@ -0,7 +0,7 @@
-           m_VideoPlayerVideo->HasData() ||
-           (m_CurrentVideo.id >= 0 && m_CurrentVideo.packets > 0 && !m_VideoPlayerVideo->IsEOS()))
        {
+         if (!m_VideoPlayerVideo->HasData())
+           SendAudioInputEnd();
 -        CThread::Sleep(100ms);
 +        m_messenger.WaitForMessage(100ms);
          continue;

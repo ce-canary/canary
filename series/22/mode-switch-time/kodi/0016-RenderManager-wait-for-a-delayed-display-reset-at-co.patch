@@ -6,14 +6,15 @@ Subject: [PATCH] RenderManager: wait for a delayed display reset at configure
 With a delayed refresh change the display reset ran after a mode
 switch, and the window system cleared its flag before the reset. The
 reset waits on the audio engine for up to five seconds, which counted
-against the configure timeout and could drop the picture.
+against the configure timeout and could drop the picture. A Configure
+that raced a stop waited for a render loop that had ended.
 ---
- .../cores/VideoPlayer/VideoRenderers/RenderManager.cpp |  8 +++++---
- xbmc/utils/AMLUtils.cpp                                | 10 ++++++++++
- xbmc/utils/AMLUtils.h                                  |  3 +++
- xbmc/windowing/amlogic/WinSystemAmlogic.h              |  6 +++++-
- xbmc/windowing/amlogic/WinSystemAmlogicGLESContext.cpp |  4 +++-
- 5 files changed, 26 insertions(+), 5 deletions(-)
+ .../VideoPlayer/VideoRenderers/RenderManager.cpp    | 13 ++++++++++---
+ xbmc/utils/AMLUtils.cpp                             | 10 ++++++++++
+ xbmc/utils/AMLUtils.h                               |  3 +++
+ xbmc/windowing/amlogic/WinSystemAmlogic.h           |  6 +++++-
+ .../amlogic/WinSystemAmlogicGLESContext.cpp         |  4 +++-
+ 5 files changed, 31 insertions(+), 5 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
@@ -26,6 +27,18 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
  #include <cmath>
  #include <memory>
  #include <mutex>
+@@ -0,6 +0,11 @@
+ 
+   {
+     std::unique_lock lock(m_statelock);
++
++    // no render loop ends the wait below once UnInit ran
++    if (!m_bRenderGUI)
++      return true;
++
+     m_picture.SetParams(picture);
+     m_fps = fps;
+     m_orientation = orientation;
 @@ -0,7 +0,8 @@
      m_presentevent.notifyAll();
    }

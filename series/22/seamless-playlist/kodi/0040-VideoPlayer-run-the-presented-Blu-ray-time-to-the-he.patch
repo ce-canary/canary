@@ -36,9 +36,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/core
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
 @@ -0,6 +0,11 @@
-   std::unique_lock lock(m_statelock);
- 
-   m_awaitConfigure = false;
+     m_fps = 0.0f;
+     m_bTriggerUpdateResolution = false;
+   }
 +
 +  // a picture kept on the plane is off the timeline of the next stream
 +  std::unique_lock lock2(m_presentlock);

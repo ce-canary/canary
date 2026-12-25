@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Wed, 23 Dec 2026 11:35:11 -0600
+Subject: [PATCH] ActiveAE: guard a drain of a stream without buffers
+
+A stream gets its buffers once the sink is open. When the sink fails to
+open for a new stream, the player still holds the stream and can drain
+it, which dereferences the missing buffers.
+---
+ xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+--- a/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
++++ b/xbmc/cores/AudioEngine/Engines/ActiveAE/ActiveAE.cpp
+@@ -0,7 +0,8 @@
+           stream = par->stream;
+           stream->m_drain = true;
+           stream->m_drainWait = par->parameter.int_par != 0;
+-          stream->m_processingBuffers->SetDrain(true);
++          if (stream->m_processingBuffers)
++            stream->m_processingBuffers->SetDrain(true);
+           msg->Reply(CActiveAEDataProtocol::ACC);
+           stream->m_streamPort->SendInMessage(CActiveAEDataProtocol::STREAMDRAINED);
+           return;

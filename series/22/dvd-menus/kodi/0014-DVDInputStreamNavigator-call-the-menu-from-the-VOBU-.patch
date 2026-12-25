@@ -321,8 +321,8 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
  
 +  SetNavPacketOffset(pPacket, menuCorrection);
    m_VideoPlayerAudio->SendMessage(std::make_shared<CDVDMsgDemuxerPacket>(pPacket, drop));
+   m_audioInputEndSent = false;
    m_playersFlushed = false;
- 
 @@ -0,7 +0,9 @@
      m_CurrentAudio.packets++;
  }

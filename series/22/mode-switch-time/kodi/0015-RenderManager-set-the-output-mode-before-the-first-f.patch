@@ -1,0 +1,516 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 8 Nov 2026 16:01:59 -0600
+Subject: [PATCH] RenderManager: set the output mode before the first frame
+
+A new stream's mode is set once the kernel flags video started, so
+HDR and DV packets start on the GUI mode and restart, and the first
+frames play on the old rate. Only that wait let the event thread set
+the stereo mode first. A start sync was held for a switch whose video
+never came. The hints hide a changed size or 3D layout from Configure.
+---
+ xbmc/cores/VideoPlayer/VideoPlayer.cpp        |  10 +-
+ xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp   |   2 +-
+ .../VideoRenderers/RenderManager.cpp          | 185 +++++++++++-------
+ .../VideoRenderers/RenderManager.h            |  14 +-
+ xbmc/guilib/StereoscopicsManager.cpp          |  19 +-
+ xbmc/guilib/StereoscopicsManager.h            |   5 +-
+ xbmc/utils/AMLUtils.cpp                       |  12 --
+ xbmc/utils/AMLUtils.h                         |   1 -
+ 8 files changed, 150 insertions(+), 98 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+--- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
+@@ -0,6 +0,8 @@
+       break;
+     case StreamType::VIDEO:
+       res = OpenVideoStream(hint, reset);
++      if (!res)
++        m_renderManager.VideoStreamClosed();
+       // a presentation kept for this stream ends when no AML decoder claimed it
+       aml_end_presentation(false);
+       // Set the m_bFullScreenVideo flag now, before streamsReady, so the
+@@ -0,7 +0,7 @@
+                                                    (double)DVD_TIME_BASE * hint.fpsscale /
+                                                    (hint.fpsrate * (hint.interlaced ? 2 : 1)));
+ 
+-      m_renderManager.TriggerUpdateResolution(framerate, hint.width, hint.height, hint.stereo_mode);
++      m_renderManager.TriggerUpdateResolution(framerate);
+     }
+   }
+ 
+@@ -0,6 +0,9 @@
+     player->CloseStream(bWaitForBuffers);
+   }
+ 
++  if (current.type == StreamType::VIDEO)
++    m_renderManager.VideoStreamClosed();
++
+   current.Clear();
+   return true;
+ }
+@@ -0,8 +0,7 @@
+ 
+ void CVideoPlayer::TriggerUpdateResolution()
+ {
+-  std::string stereomode;
+-  m_renderManager.TriggerUpdateResolution(0, 0, 0, stereomode);
++  m_renderManager.TriggerUpdateResolution(0.0f);
+ }
+ 
+ bool CVideoPlayer::IsRenderingVideo() const
+diff --git a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp b/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
+--- a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
++++ b/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
+@@ -0,7 +0,7 @@
+         float halvedFps = m_processInfo.GetVideoFps() / 2.0f;
+         m_processInfo.SetVideoFps(halvedFps);
+         m_processInfo.SetVideoInterlaced(false);
+-        m_renderManager.TriggerUpdateResolution(halvedFps, m_hints.width, m_hints.height, m_hints.stereo_mode);
++        m_renderManager.TriggerUpdateResolution(halvedFps);
+       }
+     }
+     else
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+@@ -0,9 +0,6 @@
+ bool CRenderManager::Configure(const VideoPicture& picture, float fps, unsigned int orientation, int buffers)
+ {
+ 
+-  if (m_amdv_wait_delay == -1)
+-    m_amdv_wait_delay = aml_amdv_wait(picture.hdrType);
+-
+   // check if something has changed
+   {
+     std::unique_lock lock(m_statelock);
+@@ -0,6 +0,7 @@
+     if (m_pRenderer != nullptr && m_picture.IsSameParams(picture) && m_orientation == orientation &&
+         m_NumberBuffers == buffers && !m_pRenderer->ConfigChanged(picture))
+     {
++      m_awaitConfigure = false;
+       if (m_fps != fps)
+       {
+         CLog::Log(LOGDEBUG, "CRenderManager::Configure - framerate changed from {:4.2f} to {:4.2f}",
+@@ -0,6 +0,7 @@
+     m_orientation = orientation;
+     m_NumberBuffers  = buffers;
+     m_renderState = STATE_CONFIGURING;
++    m_awaitConfigure = false;
+     m_stateEvent.Reset();
+     m_clockSync.Reset();
+     m_dvdClock.SetVsyncAdjust(0);
+@@ -0,8 +0,24 @@
+     m_presentevent.notifyAll();
+   }
+ 
+-  if (!m_stateEvent.Wait(std::chrono::seconds(m_render_timeout)))
+-    CLog::Log(LOGWARNING, "CRenderManager::Configure - timeout waiting for configure");
++  // a display mode switch the render loop runs meanwhile does not count against the timeout
++  const std::chrono::seconds timeout(m_render_timeout);
++  auto deadline = std::chrono::steady_clock::now() + timeout;
++  while (!m_stateEvent.Wait(std::chrono::duration_cast<std::chrono::milliseconds>(
++      deadline - std::chrono::steady_clock::now())))
++  {
++    std::unique_lock lock(m_statelock);
++    const auto now = std::chrono::steady_clock::now();
++    if (m_switching)
++      deadline = now + timeout;
++    else
++      deadline = std::max(deadline, m_switchEnd + timeout);
++    if (deadline <= now)
++    {
++      CLog::Log(LOGWARNING, "CRenderManager::Configure - timeout waiting for configure");
++      break;
++    }
++  }
+ 
+   // a configure still in progress holds m_statelock, wait for it and use its result
+   std::unique_lock lock(m_statelock);
+@@ -0,6 +0,10 @@
+       StopPresentThread();
+       if (!Configure())
+         return;
++      // the video thread waits for m_stateEvent, so no frame of this stream is queued yet
++      const CGraphicContext& gfx = CServiceBroker::GetWinSystem()->GetGfxContext();
++      if (gfx.IsFullScreenVideo() && gfx.IsFullScreenRoot())
++        SwitchResolution(true);
+       StartPresentThread();
+       // the release lead a waiter reads depends on whether the vsync presenter runs
+       m_stateEvent.Set();
+@@ -0,6 +0,8 @@
+   DeleteRenderer();
+ 
+   m_renderState = STATE_UNCONFIGURED;
++  // ends a Configure that waits for this stream
++  m_stateEvent.Set();
+   m_clockSync.Reset();
+   m_dvdClock.GetVsyncPhase().SetPhasePeriod(0);
+   m_picture.Reset();
+@@ -0,67 +0,13 @@
+   {
+     if (CServiceBroker::GetWinSystem()->GetGfxContext().IsFullScreenVideo() && CServiceBroker::GetWinSystem()->GetGfxContext().IsFullScreenRoot())
+     {
+-      if (m_amdv_wait_delay == -1)
+-        return;
+-
+-      if (m_amdv_wait_delay > 0)
++      bool switchNow = false;
+       {
+-        m_amdv_wait_delay--;
+-        return;
+-      }
+-      else if (IsSwitchGateOpen())
+-      {
+-        const RenderStereoMode user_stereo_mode =
+-          CServiceBroker::GetGUI()->GetStereoscopicsManager().GetStereoModeByUser();
+-        STEREOSCOPIC_PLAYBACK_MODE playbackMode =
+-          static_cast<STEREOSCOPIC_PLAYBACK_MODE>(CServiceBroker::GetSettingsComponent()->GetSettings()->GetInt(CSettings::SETTING_VIDEOPLAYER_STEREOSCOPICPLAYBACKMODE));
+-        const bool adjust =
+-            CServiceBroker::GetSettingsComponent()->GetSettings()->GetInt(
+-                CSettings::SETTING_VIDEOPLAYER_ADJUSTREFRESHRATE) != ADJUST_REFRESHRATE_OFF;
+-        float fps = 0.0f;
+-        int width = 0;
+-        int height = 0;
+-        std::string stereoMode;
+-        StreamHdrType hdrType = StreamHdrType::HDR_TYPE_NONE;
+-        bool apply = false;
+-        {
+-          // the switch takes the hints with the trigger it consumes; a trigger set from here
+-          // on asks for another switch, and a vsync step already past its m_switching test
+-          // finishes its queue first
+-          std::unique_lock lock(m_statelock);
+-          fps = m_fps;
+-          width = m_picture.iWidth;
+-          height = m_picture.iHeight;
+-          stereoMode = m_picture.stereoMode;
+-          hdrType = m_picture.hdrType;
+-          const bool ask = !stereoMode.empty() && stereoMode != "mono" &&
+-                           playbackMode == STEREOSCOPIC_PLAYBACK_MODE_ASK &&
+-                           user_stereo_mode == RenderStereoMode::UNDEFINED;
+-          apply = !ask && m_bTriggerUpdateResolution && adjust && fps > 0.0f;
+-          m_bTriggerUpdateResolution = false;
+-          m_switching = apply;
+-        }
+-
+-        if (apply)
+-        {
+-          CServiceBroker::GetWinSystem()->GetGfxContext().SetHDRType(hdrType);
+-          RESOLUTION res =
+-              CResolutionUtils::ChooseBestResolution(fps, width, height, !stereoMode.empty());
+-          // a mode set before the first frame of the next decoder would show the kept picture
+-          if (res != CServiceBroker::GetWinSystem()->GetGfxContext().GetVideoResolution())
+-            aml_drop_kept_picture(true);
+-          CServiceBroker::GetWinSystem()->GetGfxContext().SetVideoResolution(res, false);
+-          UpdateDisplayFps();
+-          UpdateLatencyTweak();
+-          if (m_pRenderer)
+-            m_pRenderer->Update();
+-          std::unique_lock lock(m_statelock);
+-          m_switching = false;
+-          if (m_presenting)
+-            m_pRenderer->WakeVsyncPresent();
+-        }
+-        m_playerPort->VideoParamsChange();
++        std::unique_lock lock(m_statelock);
++        switchNow = m_renderState == STATE_CONFIGURED && !m_awaitConfigure && IsSwitchGateOpen();
+       }
++      if (switchNow)
++        SwitchResolution(false);
+     }
+   }
+ }
+@@ -0,21 +0,97 @@
+          std::chrono::system_clock::now() - m_videostarted > std::chrono::seconds(m_render_timeout);
+ }
+ 
+-void CRenderManager::TriggerUpdateResolution(float fps, int width, int height, std::string &stereomode)
++void CRenderManager::SwitchResolution(bool atConfigure)
++{
++  // the output mode depends on the stereo mode, which the event thread may set too late
++  if (atConfigure)
++    CServiceBroker::GetGUI()->GetStereoscopicsManager().OnStreamChange(false);
++
++  const RenderStereoMode user_stereo_mode =
++    CServiceBroker::GetGUI()->GetStereoscopicsManager().GetStereoModeByUser();
++  STEREOSCOPIC_PLAYBACK_MODE playbackMode =
++    static_cast<STEREOSCOPIC_PLAYBACK_MODE>(CServiceBroker::GetSettingsComponent()->GetSettings()->GetInt(CSettings::SETTING_VIDEOPLAYER_STEREOSCOPICPLAYBACKMODE));
++  const bool adjust =
++      CServiceBroker::GetSettingsComponent()->GetSettings()->GetInt(
++          CSettings::SETTING_VIDEOPLAYER_ADJUSTREFRESHRATE) != ADJUST_REFRESHRATE_OFF;
++  float fps = 0.0f;
++  int width = 0;
++  int height = 0;
++  std::string stereoMode;
++  StreamHdrType hdrType = StreamHdrType::HDR_TYPE_NONE;
++  bool apply = false;
++  {
++    // the switch takes the rate with the trigger it consumes; a trigger set from here on asks
++    // for another switch, and a vsync step already past its m_switching test finishes its queue
++    // first
++    std::unique_lock lock(m_statelock);
++    // a switch for a new stream runs at its Configure
++    if (m_awaitConfigure || (!atConfigure && m_renderState == STATE_CONFIGURING))
++      return;
++    fps = m_fps;
++    width = m_picture.iWidth;
++    height = m_picture.iHeight;
++    stereoMode = m_picture.stereoMode;
++    hdrType = m_picture.hdrType;
++    const bool ask = !stereoMode.empty() && stereoMode != "mono" &&
++                     playbackMode == STEREOSCOPIC_PLAYBACK_MODE_ASK &&
++                     user_stereo_mode == RenderStereoMode::UNDEFINED;
++    apply = !ask && m_bTriggerUpdateResolution && adjust && fps > 0.0f;
++    m_bTriggerUpdateResolution = false;
++    m_switching = apply;
++  }
++
++  if (apply)
++  {
++    CServiceBroker::GetWinSystem()->GetGfxContext().SetHDRType(hdrType);
++    RESOLUTION res =
++        CResolutionUtils::ChooseBestResolution(fps, width, height, !stereoMode.empty());
++    // nothing places a kept picture in a mode of another layout
++    const RESOLUTION_INFO current = CServiceBroker::GetWinSystem()->GetGfxContext().GetResInfo();
++    const RESOLUTION_INFO next = CServiceBroker::GetWinSystem()->GetGfxContext().GetResInfo(res);
++    if (current.iScreenWidth != next.iScreenWidth || current.iScreenHeight != next.iScreenHeight ||
++        (current.dwFlags & D3DPRESENTFLAG_MODEMASK) != (next.dwFlags & D3DPRESENTFLAG_MODEMASK))
++      aml_drop_kept_picture(true);
++    CServiceBroker::GetWinSystem()->GetGfxContext().SetVideoResolution(res, false);
++    UpdateDisplayFps();
++    UpdateLatencyTweak();
++    if (m_pRenderer)
++      m_pRenderer->Update();
++    std::unique_lock lock(m_statelock);
++    m_switching = false;
++    m_switchEnd = std::chrono::steady_clock::now();
++    if (m_presenting)
++      m_pRenderer->WakeVsyncPresent();
++  }
++  m_playerPort->VideoParamsChange();
++}
++
++void CRenderManager::TriggerUpdateResolution(float fps)
+ {
+   std::unique_lock lock(m_statelock);
+ 
+-  if (width)
++  // Configure compares the first picture with the last one, so the hints leave m_picture alone
++  if (fps > 0.0f)
+   {
+     m_fps = fps;
+-    m_picture.iWidth = width;
+-    m_picture.iHeight = height;
+-    m_picture.stereoMode = stereomode;
++    m_awaitConfigure = true;
+   }
+   m_videostarted = std::chrono::system_clock::now();
+   m_bTriggerUpdateResolution = true;
+ }
+ 
++void CRenderManager::VideoStreamClosed()
++{
++  std::unique_lock lock(m_statelock);
++
++  // the rate and the switch of the hints go with the stream
++  if (m_awaitConfigure.exchange(false))
++  {
++    m_fps = 0.0f;
++    m_bTriggerUpdateResolution = false;
++  }
++}
++
+ void CRenderManager::ToggleDebug()
+ {
+   bool isEnabled = !m_renderDebug;
+@@ -0,8 +0,8 @@
+ bool CRenderManager::IsRefreshSwitchPending() const
+ {
+   const CGraphicContext& gfx = CServiceBroker::GetWinSystem()->GetGfxContext();
+-  return m_bTriggerUpdateResolution && gfx.IsFullScreenVideo() && gfx.IsFullScreenRoot() &&
+-         m_fps > 0.0f &&
++  return m_bTriggerUpdateResolution && !m_awaitConfigure && gfx.IsFullScreenVideo() &&
++         gfx.IsFullScreenRoot() && m_fps > 0.0f &&
+          CServiceBroker::GetSettingsComponent()->GetSettings()->GetInt(
+              CSettings::SETTING_VIDEOPLAYER_ADJUSTREFRESHRATE) != ADJUST_REFRESHRATE_OFF;
+ }
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.h
+@@ -0,7 +0,8 @@
+ 
+   RESOLUTION GetResolution();
+   void UpdateResolution();
+-  void TriggerUpdateResolution(float fps, int width, int height, std::string &stereomode);
++  void TriggerUpdateResolution(float fps);
++  void VideoStreamClosed();
+   void SetViewMode(int iViewMode);
+   void PreInit();
+   void UnInit();
+@@ -0,9 +0,10 @@
+   //! Video-only tap: serve VIDEO capture requests from the just-presented frame.
+   void ServiceVideoCaptures();
+ 
++  void SwitchResolution(bool atConfigure);
+   void UpdateLatencyTweak();
+-  //! The picture gate of a refresh switch: software decode, or the hardware decoder has started
+-  //! its output or timed out since the trigger
++  //! Under m_statelock: the picture gate of a refresh switch: software decode, or the hardware
++  //! decoder has started its output or timed out since the trigger
+   bool IsSwitchGateOpen() const;
+   //! Render thread: reads the refresh rate of the display mode when the mode changes or is applied
+   //! again
+@@ -0,6 +0,9 @@
+   CCriticalSection m_presentlock;
+   CCriticalSection m_datalock;
+   std::atomic_bool m_bTriggerUpdateResolution{false};
++  //! Under m_statelock: set by a trigger that carries the stream rate (the hints at the open, or
++  //! a halved frame rate), cleared once the next picture reaches Configure or the stream closes
++  std::atomic_bool m_awaitConfigure{false};
+   bool m_bRenderGUI = true;
+   bool m_renderedDebugOverlay = false;
+   bool m_renderDebug = false;
+@@ -0,7 +0,6 @@
+   unsigned int m_orientation = 0;
+   int m_NumberBuffers = 0;
+   int m_lateframes = -1;
+-  int m_amdv_wait_delay = -1;
+   double m_presentpts = 0.0;
+   EPRESENTSTEP m_presentstep = PRESENT_IDLE;
+   XbmcThreads::EndTime<> m_presentTimer;
+@@ -0,6 +0,8 @@
+   //! Set by the render loop around a display mode switch, under m_statelock; the vsync thread
+   //! does not pick meanwhile
+   bool m_switching{false};
++  //! Under m_statelock: when the last display mode switch ended
++  std::chrono::steady_clock::time_point m_switchEnd{};
+   int m_guiPresentSource{-1};
+   //! Vsync thread, under m_presentlock: the frame on the video plane when a GUI flip made now
+   //! latches
+diff --git a/xbmc/guilib/StereoscopicsManager.cpp b/xbmc/guilib/StereoscopicsManager.cpp
+--- a/xbmc/guilib/StereoscopicsManager.cpp
++++ b/xbmc/guilib/StereoscopicsManager.cpp
+@@ -0,6 +0,7 @@
+ #include "windowing/amlogic/WinSystemAmlogic.h"
+ #include "windowing/WinSystem.h"
+ 
++#include <mutex>
+ #include <stdlib.h>
+ 
+ struct StereoModeMap
+@@ -0,7 +0,8 @@
+ 
+ void CStereoscopicsManager::Initialize()
+ {
+-  // turn off stereo mode on XBMC startup
++  // turn off stereo mode on XBMC startup, and the applied mode a profile load leaves behind
++  ApplyStereoMode(RenderStereoMode::OFF, false);
+   SetStereoMode(RenderStereoMode::OFF);
+ }
+ 
+@@ -0,14 +0,14 @@
+ 
+ void CStereoscopicsManager::SetStereoMode(const RenderStereoMode mode)
+ {
+-  RenderStereoMode currentMode = GetStereoMode();
+   RenderStereoMode applyMode = mode;
+ 
+   // resolve automatic mode before applying
+   if (mode == RenderStereoMode::AUTO)
+     applyMode = GetStereoModeOfPlayingVideo();
+ 
+-  if (applyMode != currentMode && applyMode >= RenderStereoMode::OFF)
++  // SetInt also waits for another thread that is still applying the mode
++  if (applyMode >= RenderStereoMode::OFF)
+   {
+     if (CServiceBroker::GetRenderSystem()->SupportsStereo(applyMode))
+       m_settings->SetInt(CSettings::SETTING_VIDEOSCREEN_STEREOSCOPICMODE,
+@@ -0,10 +0,14 @@
+   return !mode.empty() && mode != "mono";
+ }
+ 
+-void CStereoscopicsManager::OnStreamChange()
++void CStereoscopicsManager::OnStreamChange(bool canAsk)
+ {
++  // the render loop and the player's event thread decide one after the other
++  std::unique_lock lock(m_streamChangeSection);
++
+   STEREOSCOPIC_PLAYBACK_MODE playbackMode = static_cast<STEREOSCOPIC_PLAYBACK_MODE>(m_settings->GetInt(CSettings::SETTING_VIDEOPLAYER_STEREOSCOPICPLAYBACKMODE));
+-  RenderStereoMode mode = GetStereoMode();
++  // the setting holds a new mode before its callback applies it
++  RenderStereoMode mode = CServiceBroker::GetWinSystem()->GetGfxContext().GetStereoMode();
+ 
+   // early return if playback mode should be ignored and we're in no stereoscopic mode right now
+   if ((playbackMode == STEREOSCOPIC_PLAYBACK_MODE_IGNORE && mode == RenderStereoMode::OFF) ||
+@@ -0,7 +0,10 @@
+   switch (playbackMode)
+   {
+   case STEREOSCOPIC_PLAYBACK_MODE_ASK: // Ask
++    if (canAsk)
+     {
++      // the dialog needs the render loop
++      lock.unlock();
+       CServiceBroker::GetAppMessenger()->SendMsg(TMSG_MEDIA_PAUSE);
+ 
+       CGUIDialogSelect* pDlgSelect = CServiceBroker::GetGUI()->GetWindowManager().GetWindow<CGUIDialogSelect>(WINDOW_DIALOG_SELECT);
+diff --git a/xbmc/guilib/StereoscopicsManager.h b/xbmc/guilib/StereoscopicsManager.h
+--- a/xbmc/guilib/StereoscopicsManager.h
++++ b/xbmc/guilib/StereoscopicsManager.h
+@@ -0,6 +0,7 @@
+ #include "guilib/IMsgTargetCallback.h"
+ #include "rendering/RenderSystemTypes.h"
+ #include "settings/lib/ISettingCallback.h"
++#include "threads/CriticalSection.h"
+ 
+ #include <stdlib.h>
+ 
+@@ -0,7 +0,7 @@
+   static std::string NormalizeStereoMode(const std::string &mode);
+ 
+   void OnSettingChanged(const std::shared_ptr<const CSetting>& setting) override;
+-  void OnStreamChange();
++  void OnStreamChange(bool canAsk = true);
+   bool OnMessage(CGUIMessage &message) override;
+   /*!
+    * @brief Handle 3D specific cActions
+@@ -0,4 +0,6 @@
+   // Stereoscopic parameters
+   RenderStereoMode m_stereoModeSetByUser;
+   RenderStereoMode m_lastStereoModeSetByUser;
++
++  CCriticalSection m_streamChangeSection;
+ };
+diff --git a/xbmc/utils/AMLUtils.cpp b/xbmc/utils/AMLUtils.cpp
+--- a/xbmc/utils/AMLUtils.cpp
++++ b/xbmc/utils/AMLUtils.cpp
+@@ -0,18 +0,6 @@
+   CAMLCodec::DropKeptPicture(taken);
+ }
+ 
+-int aml_amdv_wait(StreamHdrType hdrType)
+-{
+-  if (hdrType == StreamHdrType::HDR_TYPE_DOLBYVISION)
+-  {
+-    CSysfsPath amdv_wait_delay{"/sys/module/aml_media/parameters/amdv_wait_delay"};
+-    if (amdv_wait_delay.Exists())
+-      return amdv_wait_delay.Get<int>().value_or(0);
+-  }
+-
+-  return 0;
+-}
+-
+ void aml_set_3d_video_mode(unsigned int mode, bool framepacking_support, int view_mode)
+ {
+   int fd;
+diff --git a/xbmc/utils/AMLUtils.h b/xbmc/utils/AMLUtils.h
+--- a/xbmc/utils/AMLUtils.h
++++ b/xbmc/utils/AMLUtils.h
+@@ -0,7 +0,6 @@
+ void aml_end_presentation(bool stop);
+ // `taken` also drops a picture a next decoder took before its first frame
+ void aml_drop_kept_picture(bool taken);
+-int aml_amdv_wait(StreamHdrType hdrType);
+ void aml_set_3d_video_mode(unsigned int mode, bool framepacking_support, int view_mode);
+ 
+ // height of one eye of a full side-by-side or top-and-bottom picture, 0 for any other picture

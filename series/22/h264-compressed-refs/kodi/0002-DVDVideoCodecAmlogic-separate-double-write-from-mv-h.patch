@@ -9,11 +9,11 @@ views are paired, and only the hevc decoder is given the mode. No other
 stream can ask its decoder for a double write copy without also taking
 the MV-HEVC pairing behaviour.
 ---
- .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  | 26 +++++++++++--------
- .../VideoPlayer/DVDCodecs/Video/AMLCodec.h    |  8 +++---
- .../DVDCodecs/Video/DVDVideoCodecAmlogic.cpp  | 21 ++++++++-------
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  | 24 ++++++++++++-------
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.h    |  8 ++++---
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.cpp  | 22 ++++++++++-------
  .../DVDCodecs/Video/DVDVideoCodecAmlogic.h    |  2 +-
- 4 files changed, 33 insertions(+), 24 deletions(-)
+ 4 files changed, 34 insertions(+), 22 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
@@ -52,20 +52,18 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
        if (m_hints.ptsinvalid)
          am_private->gcodec.param = (void*)(EXTERNAL_PTS | SYNC_OUTSIDE);
        break;
-@@ -0,14 +0,16 @@
+@@ -0,12 +0,16 @@
    m_dll->codec_init_para(&am_private->gcodec, &am_private->vcodec);
  
    std::string config_data = GetHDRStaticMetadata(dv_enable);
 -  if (m_hevcMvPairDoubleWrite)
 +  if (m_hevcMvPair)
    {
--    config_data += StringUtils::Format("{}hevc_mv_pair:{};hevc_double_write_mode:{}",
--                                       config_data.empty() ? "" : ";", m_hevcMvPairPocOffset,
--                                       m_hevcMvPairDoubleWrite);
+-    config_data += StringUtils::Format("{}hevc_mv_pair:{};hevc_double_write_mode:{}", config_data.empty() ? "" : ";", m_hevcMvPairPocOffset, m_hevcMvPairDoubleWrite);
 +    config_data += StringUtils::Format("{}hevc_mv_pair:{}", config_data.empty() ? "" : ";",
 +                                       m_hevcMvPairPocOffset);
-     m_hevcMvPairSwap = m_hevcMvPairBaseLeft != m_processInfo.GetVideoSettings().m_StereoInvert;
-     CSysfsPath(MVHEVC_SWAP_VIEWS, m_hevcMvPairSwap ? 1 : 0);
+     m_hevcMvPairBaseBottom = m_hevcMvPairBaseLeft == m_processInfo.GetVideoSettings().m_StereoInvert;
+     CSysfsPath(MVHEVC_BASE_VIEW_BOTTOM, m_hevcMvPairBaseBottom ? 1 : 0);
    }
 +  if (m_doubleWriteMode && doubleWriteKey)
 +    config_data += StringUtils::Format("{}{}:{}", config_data.empty() ? "" : ";", doubleWriteKey,
@@ -89,19 +87,19 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
 -  if (m_hevcMvPairDoubleWrite)
 +  if (m_hevcMvPair)
    {
-     const bool swap = m_hevcMvPairBaseLeft != m_processInfo.GetVideoSettings().m_StereoInvert;
-     if (m_hevcMvPairSwap != swap)
+     const bool baseBottom = m_hevcMvPairBaseLeft == m_processInfo.GetVideoSettings().m_StereoInvert;
+     if (m_hevcMvPairBaseBottom != baseBottom)
 @@ -0,10 +0,10 @@
        dst_rect.x2 *= 2.0f;
      else if (videoStereoMode == "top_bottom" || videoStereoMode == "bottom_top")
        dst_rect.y2 *= 2.0f;
 -    else if (m_hevcMvPairDoubleWrite)
 +    else if (m_hevcMvPair)
-       dst_rect.y1 -= dst_rect.Height() * MVHEVC_ABOVE_LOWER_EYE / MVHEVC_EYE_HEIGHT;
+       dst_rect.y2 += dst_rect.Height() * MVHEVC_BELOW_UPPER_EYE / MVHEVC_EYE_HEIGHT;
    }
 -  else if (m_guiStereoMode == RenderStereoMode::OFF && m_hevcMvPairDoubleWrite)
 +  else if (m_guiStereoMode == RenderStereoMode::OFF && m_hevcMvPair)
-     dst_rect.y1 -= dst_rect.Height() * MVHEVC_ABOVE_LOWER_EYE / MVHEVC_EYE_HEIGHT;
+     dst_rect.y2 += dst_rect.Height() * MVHEVC_BELOW_UPPER_EYE / MVHEVC_EYE_HEIGHT;
    else if (m_guiStereoMode == RenderStereoMode::SPLIT_VERTICAL)
    {
 @@ -0,7 +0,7 @@
@@ -110,7 +108,7 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
      dst_rect.y2 = video_res_info.Overscan.bottom * display.Height() / gui.Height();
 -    if (m_hevcMvPairDoubleWrite)
 +    if (m_hevcMvPair)
-       dst_rect.y1 -= dst_rect.Height() * MVHEVC_ABOVE_LOWER_EYE / MVHEVC_EYE_HEIGHT;
+       dst_rect.y2 += dst_rect.Height() * MVHEVC_BELOW_UPPER_EYE / MVHEVC_EYE_HEIGHT;
    }
    else if (m_guiStereoMode == RenderStereoMode::HARDWAREBASED)
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
@@ -137,13 +135,13 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/Vide
 +  int              m_doubleWriteMode{0};
 +  bool             m_hevcMvPair{false};
    int              m_hevcMvPairPocOffset{0};
-   bool             m_hevcMvPairSwap{false};
+   bool             m_hevcMvPairBaseBottom{false};
    std::atomic<bool> m_hevcMvPairBaseLeft{true};
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
 @@ -0,12 +0,14 @@
-               ->aml_display_support_3d())
+       if (!m_hints.cryptoSession && aml_support_hevc_mv_pair() && m_hints.stereo_mode == "block_lr" && static_cast<CWinSystemAmlogic*>(CServiceBroker::GetWinSystem())->GetAmlDisplay()->aml_display_support_3d())
        {
          if (m_hints.width == 3840 && m_hints.height == 2160)
 -          m_hevcMvPairDoubleWrite = 4;
@@ -169,19 +167,20 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/x
        {
          m_hevcBaseExtraData = FFmpegExtraData(hints.extradata.GetData(), hints.extradata.GetSize());
 -        m_mvRewriter = std::make_unique<CHevcMultiviewRewriter>();
-         if (m_mvRewriter->Open(m_hints.extradata.GetData(), m_hints.extradata.GetSize(),
-                                m_mvBuffer))
+         if (m_mvRewriter->Open(m_hints.extradata.GetData(), m_hints.extradata.GetSize(), m_mvBuffer))
          {
-@@ -0,7 +0,8 @@
+           m_mvRewriter->ParseHvcC(hints.extradata.GetData(), hints.extradata.GetSize());
+@@ -0,7 +0,9 @@
    }
  
    m_Codec->SetDoviZeroLevel5(zeroLevel5);
--  m_Codec->SetHevcMvPair(m_hevcMvPairDoubleWrite,
+-  m_Codec->SetHevcMvPair(m_hevcMvPairDoubleWrite, m_mvRewriter ? m_mvRewriter->GetViewPocOffset() : 0);
 +  m_Codec->SetDoubleWriteMode(m_doubleWriteMode);
 +  m_Codec->SetHevcMvPair(m_mvRewriter != nullptr,
-                          m_mvRewriter ? m_mvRewriter->GetViewPocOffset() : 0);
++                         m_mvRewriter ? m_mvRewriter->GetViewPocOffset() : 0);
    m_Codec->ClaimHold();
    if (m_bitstream)
+     m_bitstream->SetDoviZeroLevel5(zeroLevel5);
 @@ -0,7 +0,7 @@
    m_mvRewriter.reset();
    m_mvRewriterFailed = false;
@@ -192,8 +191,8 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/x
    m_opened = false;
  }
 @@ -0,7 +0,8 @@
-             CLog::Log(LOGWARNING, "CDVDVideoCodecAmlogic::{}: MV-HEVC stream not supported, playing the base view",
-                       __FUNCTION__);
+           {
+             CLog::Log(LOGWARNING, "CDVDVideoCodecAmlogic::{}: MV-HEVC stream not supported, playing the base view", __FUNCTION__);
              PlayHevcBaseView();
 -            m_Codec->SetHevcMvPair(0, 0);
 +            m_Codec->SetDoubleWriteMode(0);
@@ -209,7 +208,7 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/x
 +  m_doubleWriteMode = 0;
    m_bitstream->Close();
    m_bitstream->SetKeepHevcLayers(false);
-   m_bitstream->Open(m_hints.codec, m_hevcBaseExtraData.GetData(), m_hevcBaseExtraData.GetSize(),
+   m_bitstream->Open(m_hints.codec, m_hevcBaseExtraData.GetData(), m_hevcBaseExtraData.GetSize(), true);
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h

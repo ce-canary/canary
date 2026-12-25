@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Wed, 23 Dec 2026 21:27:19 -0600
+Subject: [PATCH] RenderManager: keep a pending sync phase over a frame rate
+ change
+
+A frame rate change that keeps the renderer sets the vsync adjust to 0,
+which also ends a pending sync phase. An audio start sync held for that
+phase then runs before the vsync thread has read one on the new frame
+rate, and hands its whole error to the clock.
+---
+ .../VideoPlayer/VideoRenderers/RenderManager.cpp     | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
+@@ -0,7 +0,11 @@
+         m_bTriggerUpdateResolution = true;
+         // Clear stale vsync/late-frame state from the old framerate; CheckEnableClockSync() will recalibrate on the next FrameMove on the main thread.
+         m_clockSync.Reset();
+-        m_dvdClock.SetVsyncAdjust(0);
++        // an audio start sync stays held until the vsync thread has seen the new framerate
++        if (m_presenting)
++          m_dvdClock.GetVsyncPhase().SetVsyncPhasePending();
++        else
++          m_dvdClock.SetVsyncAdjust(0);
+         m_dvdClock.GetVsyncPhase().SetPhasePeriod(0);
+         m_lateframes = -1;
+       }
+@@ -0,7 +0,11 @@
+   if (!m_presentThread)
+     return;
+ 
+-  m_presenting = false;
++  {
++    // Configure sets the phase pending only while the presenter runs
++    std::unique_lock lock(m_statelock);
++    m_presenting = false;
++  }
+   m_pRenderer->StopVsyncPresent();
+   m_presentThread->StopThread(true);
+   m_presentThread.reset();

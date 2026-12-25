@@ -49,15 +49,15 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
 @@ -0,6 +0,7 @@
-   if (m_pInputStream.use_count() > 1)
      throw std::runtime_error("m_pInputStream reference count is greater than 1");
    m_pInputStream.reset();
+   m_itemChapters.clear();
 +  m_blurayMenu = false;
  
    // Flushes keep disc menu overlays, and the closed input stream can no longer remove them
    m_overlayContainer.Clear();
 @@ -0,6 +0,16 @@
-     return false;
+                                   std::chrono::milliseconds{(*it)["start"].asInteger()});
    }
  
 +  const std::shared_ptr<CDVDInputStream::IMenus> menus{

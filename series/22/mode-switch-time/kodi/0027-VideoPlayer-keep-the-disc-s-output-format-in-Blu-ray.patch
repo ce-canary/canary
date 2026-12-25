@@ -60,8 +60,8 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
 @@ -0,6 +0,7 @@
-     throw std::runtime_error("m_pInputStream reference count is greater than 1");
    m_pInputStream.reset();
+   m_itemChapters.clear();
    m_blurayMenu = false;
 +  m_processInfo->SetDiscFormat({});
  

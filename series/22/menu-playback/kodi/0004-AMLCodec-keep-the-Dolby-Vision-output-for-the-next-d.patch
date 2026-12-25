@@ -8,13 +8,13 @@ to bypass until the next decoder starts it again. Between two Dolby
 Vision items the sink sees Dolby Vision, SDR, then Dolby Vision, and
 can drop the picture for seconds.
 ---
- .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  | 249 ++++++++++++++++--
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  | 255 ++++++++++++++++--
  .../VideoPlayer/DVDCodecs/Video/AMLCodec.h    |  37 ++-
  .../DVDCodecs/Video/DVDVideoCodecAmlogic.cpp  |   4 +-
  .../DVDCodecs/Video/DVDVideoCodecAmlogic.h    |   2 +
  xbmc/utils/AMLUtils.cpp                       |  11 +
  xbmc/utils/AMLUtils.h                         |   2 +
- 6 files changed, 286 insertions(+), 19 deletions(-)
+ 6 files changed, 289 insertions(+), 22 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
@@ -190,7 +190,7 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
      AmlDisplay->aml_set_drmProperty("dv_mode", DRM_MODE_OBJECT_CRTC, AMDV_OUTPUT_MODE_BYPASS);
  
    m_dll->codec_close(&am_private->vcodec);
-@@ -0,20 +0,48 @@
+@@ -0,20 +0,51 @@
  
    // return tsync to default so external apps work
    CSysfsPath("/sys/class/tsync/enable", 1);
@@ -213,6 +213,9 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
 +
 +    ShowMainVideo(false);
 +  }
++
++  if (am_private->video_format == VFORMAT_H264MVC)
++    aml_set_3d_video_mode(MODE_3D_DISABLE, false, 3);
 +
 +  CloseAmlVideo();
 +}
@@ -243,7 +246,7 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
        AmlDisplay->aml_set_drmProperty("dv_policy", DRM_MODE_OBJECT_CRTC, AMDV_FOLLOW_SOURCE);
      else
        AmlDisplay->aml_set_drmProperty("enable_hdr10plus", DRM_MODE_OBJECT_CRTC, 1);
-@@ -0,13 +0,17 @@
+@@ -0,16 +0,17 @@
      AmlDisplay->aml_set_drmProperty("force_output", DRM_MODE_OBJECT_CRTC, FORCE_OUTPUT_BT709);
    }
  
@@ -260,6 +263,9 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/Vi
    AmlDisplay->aml_set_drmProperty("dv_debug", DRM_MODE_OBJECT_CRTC, "force_unmap");
 -
 -  ShowMainVideo(false);
+-
+-  if (am_private->video_format == VFORMAT_H264MVC)
+-    aml_set_3d_video_mode(MODE_3D_DISABLE, false, 3);
 -
 -  CloseAmlVideo();
  }
@@ -467,9 +473,9 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/x
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
 @@ -0,6 +0,7 @@
+ 
    m_Codec->SetDoviZeroLevel5(zeroLevel5);
-   m_Codec->SetHevcMvPair(m_hevcMvPairDoubleWrite,
-                          m_mvRewriter ? m_mvRewriter->GetViewPocOffset() : 0);
+   m_Codec->SetHevcMvPair(m_hevcMvPairDoubleWrite, m_mvRewriter ? m_mvRewriter->GetViewPocOffset() : 0);
 +  m_Codec->ClaimHold();
    if (m_bitstream)
      m_bitstream->SetDoviZeroLevel5(zeroLevel5);
