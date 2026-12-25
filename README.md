@@ -23,7 +23,7 @@ These builds are for testing and early feature previews. Despite extensive testi
 - **Sound at playback start:** titles opened during a mode switch no longer stay silent, and sound converted to Dolby Digital stays in sync.
 - **DVD menus:** every DVD menu page shows, highlights follow the remote, and titles play out and resume where you left.
 - **4K H.264 playback:** 4K H.264 videos play smoothly on boxes with slower memory, such as S905X4.
-- **3D Blu-ray right eye:** the right eye of 3D Blu-ray shows correctly.
+- **3D Blu-ray in top-and-bottom:** both eyes show correctly when the TV gets 3D as top-and-bottom.
 
 When everything here has landed in CoreELEC, this section will say there is no active canary. Use the normal nightly until the next testflight starts.
 
