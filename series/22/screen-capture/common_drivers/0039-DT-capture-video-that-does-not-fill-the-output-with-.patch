@@ -17,8 +17,8 @@ diff --git a/arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi b/arch/arm64/bo
 --- a/arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi
 +++ b/arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi
 @@ -0,4 +0,5 @@
- 	/* VD1, VD2, VD3, OSD1, OSD2, VPP, POST_BLEND; the driver holds 7 */
- 	fe_ports = <0x0000a002 0x0000a003 0x0000a004 0x0000a005
  		    0x0000a006 0x0000a008 0x0000a009>;
+ 	/* VPP_WR_BAK_CTRL selects a tap for each of two channels */
+ 	wb_channels = <2>;
 +	/delete-property/ vdin_function_sel;
  };

@@ -11,14 +11,15 @@ already being written, so the first frame after a switch was torn.
  drivers/media/vin/tvin/tvin_frontend.h        |  10 +
  drivers/media/vin/tvin/vdin/vdin_ctl.c        |   6 +
  drivers/media/vin/tvin/vdin/vdin_ctl.h        |   1 +
- drivers/media/vin/tvin/vdin/vdin_drv.c        | 196 ++++++++++-
+ drivers/media/vin/tvin/vdin/vdin_drv.c        | 216 +++++++++++-
  drivers/media/vin/tvin/vdin/vdin_drv.h        |  28 +-
  drivers/media/vin/tvin/vdin/vdin_v4l2_dbg.c   |   1 +
  drivers/media/vin/tvin/vdin/vdin_v4l2_if.c    |  65 +++-
- drivers/media/vin/tvin/vdin/vdin_vf.h         |   4 +
+ drivers/media/vin/tvin/vdin/vdin_vf.c         |   1 +
+ drivers/media/vin/tvin/vdin/vdin_vf.h         |   5 +
  drivers/media/vin/tvin/viu/viuin.c            | 316 ++++++++++++------
  .../media/v4l2-ext/v4l2-controls-ext.h        |  15 +
- 10 files changed, 517 insertions(+), 125 deletions(-)
+ 11 files changed, 537 insertions(+), 127 deletions(-)
 
 diff --git a/drivers/media/vin/tvin/tvin_frontend.h b/drivers/media/vin/tvin/tvin_frontend.h
 --- a/drivers/media/vin/tvin/tvin_frontend.h
@@ -77,7 +78,7 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_ctl.h b/drivers/media/vin/tvin/vdi
 diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdin/vdin_drv.c
 --- a/drivers/media/vin/tvin/vdin/vdin_drv.c
 +++ b/drivers/media/vin/tvin/vdin/vdin_drv.c
-@@ -0,6 +0,38 @@
+@@ -0,6 +0,52 @@
  #endif
  }
  
@@ -103,8 +104,22 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdi
 +{
 +	u32 canvas_id = vfe->vf.canvas0Addr != (u32)-1 ? vfe->vf.canvas0Addr :
 +			devp->vf_canvas_id[vfe->vf.index];
++	unsigned int plane = vfe->vf.plane_num == 2;
++	unsigned int baddr = VDIN_WR_BADDR_LUMA;
 +
-+	if (vdin_get_canvas_id(devp->addr_offset) != (canvas_id & 0xff))
++#ifndef CONFIG_AMLOGIC_ZAPPER_CUT
++	if (is_meson_s5_cpu())
++		baddr = VDIN_WRMIF_BADDR_LUMA;
++	else if (is_meson_t3x_cpu())
++		baddr = VDIN0_WRMIF_BADDR_LUMA;
++#endif
++	/* buffers past the last canvas share canvas 0, so where the mif takes
++	 * addresses these tell. The chroma register is luma's next, queued later.
++	 */
++	if (devp->dtdata->hw_ver >= VDIN_HW_T7 ?
++	    rd(devp->addr_offset, baddr + plane) !=
++	    vfe->vf.canvas0_config[plane].phy_addr >> 4 :
++	    vdin_get_canvas_id(devp->addr_offset) != (canvas_id & 0xff))
 +		return false;
 +	if (devp->vdin_v4l2.sched_srcs &&
 +	    rd_bits(devp->addr_offset, VDIN_COM_CTRL0, VDIN_SEL_BIT, VDIN_SEL_WID) !=
@@ -314,6 +329,20 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdi
  			if (ret) {
  				vdin_hist_resume(devp);
  				devp->frontend = NULL;
+@@ -0,9 +0,11 @@
+ 
+ 	/*force recycle one frame*/
+ 	if (devp->frame_cnt <= devp->vdin_drop_num ||
+-		devp->vdin_irq_flag) {
+-		if (vfe)
++		devp->vdin_irq_flag || (vfe && (vfe->flag & VF_FLAG_NEED_DROP))) {
++		if (vfe) {
++			vfe->flag &= ~VF_FLAG_NEED_DROP;
+ 			receiver_vf_put(&vfe->vf, devp->vfp);
++		}
+ 		ret = -1;
+ 	} else if (devp->chg_drop_frame_cnt > 0) {
+ 		if (vfe)
 @@ -0,6 +0,7 @@
  	unsigned int offset;
  	unsigned int protect_mode;
@@ -383,7 +412,7 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdi
  
 +		if (devp->last_wr_vfe->v4l2_unlanded ||
 +		    devp->curr_wr_vfe->v4l2_unlanded) {
-+			put_md = VDIN_VF_RECYCLE;
++			devp->last_wr_vfe->flag |= VF_FLAG_NEED_DROP;
 +			devp->vdin_v4l2.stats.drop_unlanded++;
 +		}
  		vdin_get_crc_val(&devp->last_wr_vfe->vf, devp);
@@ -599,9 +628,28 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_v4l2_if.c b/drivers/media/vin/tvin
  #ifdef CONFIG_AMLOGIC_MEDIA_TVIN_HDMI
  	if (IS_HDMI_SRC(devp->v4l2_port_cur))
  		rx_update_edid_callback(devp->v4l2_port_cur, RX_EDID_DEFAULT);
+diff --git a/drivers/media/vin/tvin/vdin/vdin_vf.c b/drivers/media/vin/tvin/vdin/vdin_vf.c
+--- a/drivers/media/vin/tvin/vdin/vdin_vf.c
++++ b/drivers/media/vin/tvin/vdin/vdin_vf.c
+@@ -0,6 +0,7 @@
+ 		master->status = VF_STATUS_WL;
+ 		master->sct_stat = VFRAME_SCT_STATE_INIT;
+ 		master->flag = VF_FLAG_NORMAL_FRAME;
++		master->v4l2_unlanded = false;
+ 		spin_lock_irqsave(&p->wr_lock, flags);
+ 		list_add(&master->list, &p->wr_list);
+ 		p->wr_list_size++;
 diff --git a/drivers/media/vin/tvin/vdin/vdin_vf.h b/drivers/media/vin/tvin/vdin/vdin_vf.h
 --- a/drivers/media/vin/tvin/vdin/vdin_vf.h
 +++ b/drivers/media/vin/tvin/vdin/vdin_vf.h
+@@ -0,6 +0,7 @@
+ #define VF_FLAG_NORMAL_FRAME		 0x00000001
+ #define VF_FLAG_FREEZED_FRAME		 0x00000002
+ #define VF_FLAG_ONE_BUFFER_MODE		 0x00000004
++#define VF_FLAG_NEED_DROP		 0x00000020
+ 
+ #define VFRAME_DISP_MAX_NUM	25
+ #define VDIN_CANVAS_MIN_CNT	3
 @@ -0,6 +0,10 @@
  	/* for one buffer mode,backup the initial mif phy address */
  	unsigned long phy_y_addr_bak;

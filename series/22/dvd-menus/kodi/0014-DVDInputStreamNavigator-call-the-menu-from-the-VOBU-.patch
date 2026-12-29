@@ -340,7 +340,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
      m_clock.GetClock()/1000000.0,m_processInfo->GetLevelVQ());
 +  SetNavPacketOffset(pPacket, menuCorrection);
    m_VideoPlayerVideo->SendMessage(std::make_shared<CDVDMsgDemuxerPacket>(pPacket, drop));
-   // the still state can leave and return while packets flow, only new input needs a new end
+   m_videoDrainSent = false;
    m_videoInputEndSent = false;
 @@ -0,6 +0,16 @@
      m_lastVideoTitleTime = pPacket->pts + m_offset_pts;

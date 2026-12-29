@@ -1,0 +1,553 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 27 Dec 2026 21:55:53 -0600
+Subject: [PATCH] AMLCapture: give SDR shown as HDR its own white and gamma
+ back
+
+A capture tonemapped SDR shown as HDR10 or Dolby Vision like HDR. White
+came out as 214 to 226 and grey was too bright. The source type came
+from the settings and the player. The player has none yet at the first
+picture, and the held last picture has none any more or already that of
+the next title, so both showed another brightness.
+---
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.cpp  |   3 +-
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.h    |   8 +-
+ .../HwDecRender/RendererAML.cpp               |  24 +++-
+ .../VideoRenderers/HwDecRender/RendererAML.h  |   5 +-
+ xbmc/utils/AMLCapture.cpp                     | 131 +++++++++---------
+ xbmc/utils/AMLCapture.h                       |  25 ++--
+ xbmc/utils/AMLCaptureConvert.cpp              |  55 ++++++--
+ xbmc/utils/AMLCaptureConvert.h                |  11 +-
+ 8 files changed, 161 insertions(+), 101 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+@@ -0,7 +0,8 @@
+     pVideoPicture->videoBuffer = m_videoBufferPool->Get();
+     static_cast<CAMLVideoBuffer*>(pVideoPicture->videoBuffer)->Set(this, m_Codec,
+      m_Codec->GetAmlDuration(), m_Codec->GetBufferIndex(),
+-     m_Codec->IsProgressive(), m_metadataToken, m_frameMeta, m_sdrWhite, m_sdrGamma);;
++     m_Codec->IsProgressive(), m_metadataToken, m_frameMeta, m_sdrWhite, m_sdrGamma,
++     m_hints.hdrType, m_hints.colorTransferCharacteristic);
+   }
+ 
+   // check for mpeg2 aspect ratio changes
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
+@@ -0,7 +0,8 @@
+   CAMLVideoBuffer(int id) : CVideoBuffer(id) {};
+   void Set(CDVDVideoCodecAmlogic *codec, std::shared_ptr<CAMLCodec> amlcodec, int amlDuration, uint32_t bufferIndex,
+            bool progressive, uint32_t metadataToken, AMLFrameMetadataPtr metadata, float sdrWhite,
+-           float sdrGamma)
++           float sdrGamma, StreamHdrType sourceHdrType,
++           AVColorTransferCharacteristic sourceTransfer)
+   {
+     m_codec = codec;
+     m_amlCodec = amlcodec;
+@@ -0,6 +0,8 @@
+     m_metadata = std::move(metadata);
+     m_sdrWhite = sdrWhite;
+     m_sdrGamma = sdrGamma;
++    m_sourceHdrType = sourceHdrType;
++    m_sourceTransfer = sourceTransfer;
+   }
+ 
+   CDVDVideoCodecAmlogic* m_codec;
+@@ -0,6 +0,9 @@
+   AMLFrameMetadataPtr m_metadata;
+   float m_sdrWhite{0.0f};
+   float m_sdrGamma{0.0f};
++  // of the stream, before a conversion
++  StreamHdrType m_sourceHdrType{StreamHdrType::HDR_TYPE_NONE};
++  AVColorTransferCharacteristic m_sourceTransfer{AVCOL_TRC_UNSPECIFIED};
+ };
+ 
+ class CAMLVideoBufferPool : public IVideoBufferPool
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
+@@ -0,7 +0,6 @@
+ #include "settings/MediaSettings.h"
+ #include "settings/Settings.h"
+ #include "settings/SettingsComponent.h"
+-#include "utils/AMLCapture.h"
+ #include "utils/AMLUtils.h"
+ #include "utils/log.h"
+ #include "windowing/GraphicContext.h"
+@@ -0,10 +0,8 @@
+ 
+   if (!m_capture)
+     m_capture = CAMLCapture::Get();
+-  AMLCaptureSource source;
+-  source.dolbyVision = picture.hdrType == StreamHdrType::HDR_TYPE_DOLBYVISION;
+-  source.transfer = picture.color_transfer;
+-  m_capture->Configure(source);
++  m_capture->Configure();
++  m_dolbyVision = picture.hdrType == StreamHdrType::HDR_TYPE_DOLBYVISION;
+ 
+   m_bConfigured = true;
+ 
+@@ -0,8 +0,12 @@
+     {
+       m_releasedToken = amli->m_metadataToken;
+       m_releasedMeta = amli->m_metadata;
+-      if (m_capture)
+-        m_capture->SetPresented();
++      m_releasedSource = {.dolbyVision = m_dolbyVision,
++                          .hdrType = amli->m_sourceHdrType,
++                          .transfer = amli->m_sourceTransfer,
++                          .sdrWhite = amli->m_sdrWhite,
++                          .sdrGamma = amli->m_sdrGamma,
++                          .metadata = amli->m_metadata};
+     }
+     if (setVideoRect)
+       PlaceVideo(*amli->m_amlCodec);
+@@ -0,6 +0,15 @@
+ 
+ void CRendererAML::PublishReleasedFrame()
+ {
++  if (m_releasedSource && m_capture)
++  {
++    // without a pts the decoder publishes the metadata itself
++    if (!m_releasedSource->metadata)
++      m_releasedSource->metadata = CAMLFrameMetadataStore::GetInstance().Get();
++    m_capture->SetPresented(*m_releasedSource);
++  }
++  m_releasedSource.reset();
++
+   if (!m_releasedMeta)
+     return;
+ 
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
+@@ -0,13 +0,14 @@
+ #pragma once
+ 
+ #include "cores/VideoPlayer/VideoRenderers/BaseRenderer.h"
++#include "utils/AMLCapture.h"
+ #include "windowing/Resolution.h"
+ 
+ #include <atomic>
+ #include <memory>
+ #include <mutex>
++#include <optional>
+ 
+-class CAMLCapture;
+ class CAMLCodec;
+ struct AMLFrameMetadata;
+ 
+@@ -0,5 +0,7 @@
+   //! Frame last released to amvideo, whose metadata goes out when the frame is shown
+   uint32_t m_releasedToken{0};
+   std::shared_ptr<const AMLFrameMetadata> m_releasedMeta;
++  std::optional<AMLCaptureSource> m_releasedSource;
++  bool m_dolbyVision{false};
+   std::shared_ptr<CAMLCapture> m_capture;
+ };
+diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
+--- a/xbmc/utils/AMLCapture.cpp
++++ b/xbmc/utils/AMLCapture.cpp
+@@ -0,16 +0,10 @@
+ #include "utils/AMLCapture.h"
+ 
+ #include "ServiceBroker.h"
+-#include "application/ApplicationComponents.h"
+-#include "application/ApplicationPlayer.h"
+ #include "cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h"
+ #include "cores/VideoPlayer/DVDCodecs/Video/AMLFrameMetadata.h"
+-#include "cores/VideoPlayer/Interface/StreamInfo.h"
+ #include "jobs/JobManager.h"
+ #include "rendering/capture/CapturePixels.h"
+-#include "settings/Settings.h"
+-#include "settings/SettingsComponent.h"
+-#include "utils/AMLUtils.h"
+ #include "utils/Base64.h"
+ #include "utils/log.h"
+ #include "windowing/GraphicContext.h"
+@@ -0,9 +0,9 @@
+   return found;
+ }
+ 
+-float GetPeak(const AMLCaptureSource& source, float fallback)
++float GetPeak(float titlePeak, float fallback)
+ {
+-  return source.titlePeak > 0 ? source.titlePeak : fallback;
++  return titlePeak > 0 ? titlePeak : fallback;
+ }
+ 
+ // the stream size that holds width x height pixels in the normalized crop
+@@ -0,12 +0,10 @@
+   m_displayReset.notify_all();
+ }
+ 
+-void CAMLCapture::Configure(const AMLCaptureSource& source)
++void CAMLCapture::Configure()
+ {
+   std::lock_guard lock(m_lock);
+ 
+-  m_source = source;
+-  m_staticsMeta.reset();
+   m_presented = false;
+   m_videoRect = {};
+   ClearBusy();
+@@ -0,8 +0,11 @@
+     engine.unscheduled = false;
+ }
+ 
+-void CAMLCapture::SetPresented()
++void CAMLCapture::SetPresented(const AMLCaptureSource& source)
+ {
++  std::lock_guard lock(m_lock);
++
++  m_source = source;
+   m_presented = true;
+ }
+ 
+@@ -0,8 +0,6 @@
+     std::lock_guard lock(m_lock);
+ 
+     m_presented = false;
+-    m_source = {};
+-    m_staticsMeta.reset();
+     // a video consumer lapses with the video, so its engine stops until the next video is read
+     const uint32_t read = GetReadInputs();
+     for (Consumer& consumer : m_consumers)
+@@ -0,9 +0,6 @@
+   uint32_t epoch = 0;
+   std::shared_ptr<CStream> stream;
+   std::shared_ptr<CStream> stale;
+-  AMLCaptureSource source;
+-  // the store lock is never taken under m_lock
+-  AMLFrameMetadataPtr meta = CAMLFrameMetadataStore::GetInstance().Get();
+   {
+     std::lock_guard lock(m_lock);
+     if (!CanRead(input))
+@@ -0,35 +0,6 @@
+         stale = TakeStream(engine);
+     }
+     stream = node.stream;
+-    // the metadata object changes with the dynamic payloads, the statics rarely
+-    if (meta != m_staticsMeta &&
+-        (!meta || !m_staticsMeta || meta->hdrMdcv != m_staticsMeta->hdrMdcv ||
+-         meta->hdrCll != m_staticsMeta->hdrCll))
+-    {
+-      // the order and limits of ffmpeg (ff_determine_signal_peak, ff_h2645_sei_to_frame): MaxCLL,
+-      // else the mastering display maximum, in 0.0001 cd/m2
+-      const std::string cll = meta ? Base64::Decode(meta->hdrCll) : "";
+-      const std::string mdcv = meta ? Base64::Decode(meta->hdrMdcv) : "";
+-      const auto field = [](const std::string& sei, size_t offset, size_t bytes)
+-      {
+-        uint32_t value = 0;
+-        for (size_t i = offset; i < offset + bytes; i++)
+-          value = value << 8 | static_cast<uint8_t>(sei[i]);
+-        return value;
+-      };
+-      const uint32_t maxCll = cll.size() >= 4 ? field(cll, 0, 2) : 0;
+-      const uint32_t maxLuminance = mdcv.size() >= 24 ? field(mdcv, 16, 4) : 0;
+-      const uint32_t minLuminance = mdcv.size() >= 24 ? field(mdcv, 20, 4) : 0;
+-      if (maxCll > 0)
+-        m_source.titlePeak = static_cast<float>(maxCll);
+-      else if (maxLuminance >= 50000 && maxLuminance <= 100000000 && minLuminance <= 50000 &&
+-               minLuminance < maxLuminance)
+-        m_source.titlePeak = static_cast<float>(maxLuminance / 10000);
+-      else
+-        m_source.titlePeak = 0.0f;
+-    }
+-    m_staticsMeta = std::move(meta);
+-    source = m_source;
+   }
+   Close(stale);
+   stale.reset();
+@@ -0,31 +0,58 @@
+     return AMLCaptureRead::ENDED;
+   }
+ 
++  AMLCaptureSource source;
++  float titlePeak = 0.0f;
++  {
++    std::lock_guard lock(m_lock);
++    // the metadata object changes with the dynamic payloads, the statics rarely
++    const AMLFrameMetadataPtr& meta = m_source.metadata;
++    if (!meta)
++      m_titlePeak = 0.0f;
++    else if (meta != m_staticsMeta && (!m_staticsMeta || meta->hdrMdcv != m_staticsMeta->hdrMdcv ||
++                                       meta->hdrCll != m_staticsMeta->hdrCll))
++    {
++      // the order and limits of ffmpeg (ff_determine_signal_peak, ff_h2645_sei_to_frame): MaxCLL,
++      // else the mastering display maximum, in 0.0001 cd/m2
++      const std::string cll = Base64::Decode(meta->hdrCll);
++      const std::string mdcv = Base64::Decode(meta->hdrMdcv);
++      const auto field = [](const std::string& sei, size_t offset, size_t bytes)
++      {
++        uint32_t value = 0;
++        for (size_t i = offset; i < offset + bytes; i++)
++          value = value << 8 | static_cast<uint8_t>(sei[i]);
++        return value;
++      };
++      const uint32_t maxCll = cll.size() >= 4 ? field(cll, 0, 2) : 0;
++      const uint32_t maxLuminance = mdcv.size() >= 24 ? field(mdcv, 16, 4) : 0;
++      const uint32_t minLuminance = mdcv.size() >= 24 ? field(mdcv, 20, 4) : 0;
++      if (maxCll > 0)
++        m_titlePeak = static_cast<float>(maxCll);
++      else if (maxLuminance >= 50000 && maxLuminance <= 100000000 && minLuminance <= 50000 &&
++               minLuminance < maxLuminance)
++        m_titlePeak = static_cast<float>(maxLuminance / 10000);
++      else
++        m_titlePeak = 0.0f;
++    }
++    m_staticsMeta = meta;
++    source = m_source;
++    titlePeak = m_titlePeak;
++  }
++
+   AMLCaptureFrame frame;
+   AMLCaptureColor& color = frame.color;
+   auto* winSystem = dynamic_cast<CWinSystemAmlogic*>(CServiceBroker::GetWinSystem());
+   CAMLDisplay* display = winSystem ? winSystem->GetAmlDisplay() : nullptr;
+   if (display && display->aml_get_display_connected())
+   {
+-    bool sourcePQ = source.transfer == AVCOL_TRC_SMPTE2084;
+-    bool sourceHLG = source.transfer == AVCOL_TRC_ARIB_STD_B67;
+-    // hdr2sdr and sdr2hdr give the picture the output colour; the stream keeps the source type
+-    const auto settings = CServiceBroker::GetSettingsComponent()->GetSettings();
+-    if (!source.dolbyVision && (settings->GetBool(CSettings::SETTING_COREELEC_AMLOGIC_HDR2SDR) ||
+-                                settings->GetBool(CSettings::SETTING_COREELEC_AMLOGIC_SDR2HDR)))
+-    {
+-      const auto& components = CServiceBroker::GetAppComponents();
+-      const auto appPlayer = components.GetComponent<CApplicationPlayer>();
+-      VideoStreamInfo stream;
+-      appPlayer->GetVideoStreamInfo(CURRENT_STREAM, stream);
+-      if (stream.valid &&
+-          (aml_convert_to_sdr(stream.hdrType) || aml_convert_to_hdr(stream.hdrType)))
+-      {
+-        sourceHLG = stream.hdrType == StreamHdrType::HDR_TYPE_HLG;
+-        sourcePQ = stream.hdrType != StreamHdrType::HDR_TYPE_NONE && !sourceHLG;
+-      }
+-    }
+-    bool mapped = !sourcePQ;
++    const bool sourceHLG =
++        source.transfer == AVCOL_TRC_ARIB_STD_B67 || source.hdrType == StreamHdrType::HDR_TYPE_HLG;
++    // HDR10 can be known by its mastering display alone
++    const bool sourcePQ = source.transfer == AVCOL_TRC_SMPTE2084 ||
++                          (source.transfer == AVCOL_TRC_UNSPECIFIED && !sourceHLG &&
++                           source.hdrType != StreamHdrType::HDR_TYPE_NONE);
++    const bool sourceSdr =
++        source.hdrType == StreamHdrType::HDR_TYPE_NONE && !sourcePQ && !sourceHLG;
+ 
+     // hdr_conversion_ctrl does not follow the DV core, so it is read only without DV; under DV,
+     // vdin sees the core3 input in every mode
+@@ -0,7 +0,6 @@
+           {
+             color.signal = AMLCaptureSignal::DV_LL;
+             color.displayMapped = true;
+-            mapped = true;
+           }
+           else
+             color.signal = AMLCaptureSignal::DV_TV_LED;
+@@ -0,7 +0,6 @@
+         case DvMode::HDR10:
+           color.signal = AMLCaptureSignal::DV_HDR10;
+           color.displayMapped = true;
+-          mapped = true;
+           break;
+         case DvMode::SDR10:
+         case DvMode::SDR8:
+@@ -0,17 +0,24 @@
+       case AMLCaptureSignal::PQ:
+       case AMLCaptureSignal::DV_LL:
+       case AMLCaptureSignal::DV_HDR10:
+-        color.luminance = mapped ? MAPPED_PEAK_NITS : GetPeak(source, PQ_PEAK_NITS);
++        color.luminance = color.displayMapped ? MAPPED_PEAK_NITS : GetPeak(titlePeak, PQ_PEAK_NITS);
+         break;
+       case AMLCaptureSignal::HLG:
+         color.luminance = HLG_PEAK_NITS;
+         break;
+       case AMLCaptureSignal::DV_TV_LED:
+-        color.luminance = GetPeak(source, source.dolbyVision ? TVLED_PEAK_NITS : MAPPED_PEAK_NITS);
++        color.luminance =
++            GetPeak(titlePeak, source.dolbyVision ? TVLED_PEAK_NITS : MAPPED_PEAK_NITS);
+         break;
+       default:
+         break;
+     }
++    // a converter puts SDR white at a fixed luminance; for a BT.2020 source it is not known
++    if (sourceSdr && source.sdrWhite > 0)
++    {
++      color.luminance = source.sdrWhite;
++      color.sdrGamma = source.sdrGamma;
++    }
+   }
+ 
+   frame.image = stream->Image(index);
+diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
+--- a/xbmc/utils/AMLCapture.h
++++ b/xbmc/utils/AMLCapture.h
+@@ -0,6 +0,7 @@
+ 
+ #pragma once
+ 
++#include "cores/VideoPlayer/Interface/StreamInfo.h"
+ #include "guilib/DispResource.h"
+ #include "rendering/capture/CaptureTypes.h"
+ #include "utils/AMLCaptureConvert.h"
+@@ -0,13 +0,18 @@
+ 
+ struct AMLFrameMetadata;
+ 
+-//! What the renderer knows about the playing video, and the title peak of the frame on screen
++//! What the renderer knows about the picture on screen
+ struct AMLCaptureSource
+ {
++  //! the output of the decoder
+   bool dolbyVision{false};
++  //! of the stream, before a conversion
++  StreamHdrType hdrType{StreamHdrType::HDR_TYPE_NONE};
+   AVColorTransferCharacteristic transfer{AVCOL_TRC_UNSPECIFIED};
+-  //! in cd/m2 from the HDR statics, 0 without them
+-  float titlePeak{0.0f};
++  //! where the output puts SDR white, in cd/m2, and the gamma below it; 0 when not known
++  float sdrWhite{0.0f};
++  float sdrGamma{0.0f};
++  std::shared_ptr<const AMLFrameMetadata> metadata;
+ };
+ 
+ //! The vdin loopback inputs: the video layer, and the screen as shown
+@@ -0,10 +0,11 @@
+   void OnLostDisplay() override;
+   void OnResetDisplay() override;
+ 
+-  void Configure(const AMLCaptureSource& source);
+-  void SetPresented();
+-  //! the renderer releases the session: no video is presented, the source is gone and the video
+-  //! consumers lapse
++  //! the picture before it can stay on screen, so its source stays until the next SetPresented
++  void Configure();
++  //! a picture of `source` is on screen
++  void SetPresented(const AMLCaptureSource& source);
++  //! the renderer releases the session: no video is presented and the video consumers lapse
+   void ClearPresented();
+   bool IsPresented() const;
+   //! Render thread: the video destination in GUI coordinates
+@@ -0,8 +0,10 @@
+   uint32_t m_displayEpoch{0};
+   float m_framePeriodMs{0.0f};
+   AMLCaptureSource m_source;
+-  //! the frame metadata the title peak in m_source was decoded from
++  //! the frame metadata m_titlePeak was decoded from
+   std::shared_ptr<const AMLFrameMetadata> m_staticsMeta;
++  //! in cd/m2 from the HDR statics, 0 without them
++  float m_titlePeak{0.0f};
+   CRect m_videoRect;
+   std::atomic<bool> m_presented{false};
+ };
+diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
+--- a/xbmc/utils/AMLCaptureConvert.cpp
++++ b/xbmc/utils/AMLCaptureConvert.cpp
+@@ -0,17 +0,38 @@
+ 
+   const bool toneMap =
+       color.signal != AMLCaptureSignal::SDR && color.signal != AMLCaptureSignal::DV_SDR;
+-  if (toneMap && (color.luminance != m_toneMapLuminance || m_toneMap.empty()))
++  const bool sdrSource = toneMap && color.sdrGamma > 0;
++  if (toneMap && (color.luminance != m_toneMapLuminance || color.sdrGamma != m_toneMapSdrGamma ||
++                  m_toneMap.empty()))
+   {
+-    // the shader clips at half the peak; white at the peak rolls the highlights off instead
+-    const double white = Hable(TONEMAP_SCALE * static_cast<double>(color.luminance) / PQ_PEAK_NITS);
+-    m_toneMap = MakeLogTable(
+-        [white](double linear)
+-        {
+-          const double mapped = std::clamp(Hable(linear * TONEMAP_SCALE) / white, 0.0, 1.0);
+-          return LinearToSdr(mapped / linear);
+-        });
++    const double luminance = static_cast<double>(color.luminance);
++    if (sdrSource)
++    {
++      const double exponent = 1 / static_cast<double>(color.sdrGamma);
++      const double white = std::pow(luminance, exponent);
++      // the hdr module codes sdr by a plain power law, the dolby vision core with a black
++      const double black =
++          color.signal == AMLCaptureSignal::PQ ? 0.0 : std::pow(DV_SDR_BLACK_NITS, exponent);
++      m_toneMap = MakeLogTable(
++          [exponent, white, black](double linear)
++          {
++            return std::max((std::pow(linear * PQ_PEAK_NITS, exponent) - black) / (white - black),
++                            0.0);
++          });
++    }
++    else
++    {
++      // the shader clips at half the peak; white at the peak rolls the highlights off instead
++      const double white = Hable(TONEMAP_SCALE * luminance / PQ_PEAK_NITS);
++      m_toneMap = MakeLogTable(
++          [white](double linear)
++          {
++            const double mapped = std::clamp(Hable(linear * TONEMAP_SCALE) / white, 0.0, 1.0);
++            return LinearToSdr(mapped / linear);
++          });
++    }
+     m_toneMapLuminance = color.luminance;
++    m_toneMapSdrGamma = color.sdrGamma;
+   }
+ 
+   const Tables& tables = GetTables();
+@@ -0,8 +0,22 @@
+     }
+ 
+     if (toneMap)
+-    {
+       ApplyRow(BT2020_TO_BT709, p, dst.width);
++    if (sdrSource)
++    {
++      // a pixel brighter than white keeps its hue
++      const float white = color.luminance / static_cast<float>(PQ_PEAK_NITS);
++      const float* encode = m_toneMap.data();
++      for (int x = 0; x < dst.width; x++)
++      {
++        const float brightest = std::max({p[0][x], p[1][x], p[2][x]});
++        const float scale = brightest > white ? white / brightest : 1.0f;
++        for (float* v : p)
++          v[x] = LookupLog(encode, v[x] * scale);
++      }
++    }
++    else if (toneMap)
++    {
+       // the curve at the brightest channel scales the pixel, which keeps its hue (libplacebo
+       // PL_TONE_MAP_MAX, ffmpeg vf_tonemap without desaturation); a channel past the PQ range
+       // scales to white with the others
+diff --git a/xbmc/utils/AMLCaptureConvert.h b/xbmc/utils/AMLCaptureConvert.h
+--- a/xbmc/utils/AMLCaptureConvert.h
++++ b/xbmc/utils/AMLCaptureConvert.h
+@@ -0,6 +0,8 @@
+   float luminance{0.0f};
+   //! an output mode display-mapped the signal, so it is not the content
+   bool displayMapped{false};
++  //! the gamma an SDR source with its white at `luminance` was converted by, 0 for an HDR source
++  float sdrGamma{0.0f};
+ };
+ 
+ //! The coding of an R'G'B' image: SDR BT.709, or BT.2020 with SDR white at whiteNits
+@@ -0,10 +0,10 @@
+   CAMLCaptureConvert& operator=(const CAMLCaptureConvert&) = delete;
+ 
+   //! Copy the NV12 image src out of its mapping, or unpack a full pack src, scale it to the size
+-  //! of dst and convert it to SDR, tonemapping HDR, then to coding as the GUI places SDR. dst is
+-  //! AV_PIX_FMT_BGRA, AV_PIX_FMT_RGB24 or AV_PIX_FMT_RGBA64LE. Where gui, a premultiplied 8-bit
+-  //! overlay of the size of dst, is clear, the pixel goes to sdr, AV_PIX_FMT_RGBA of that size,
+-  //! in SDR instead.
++  //! of dst and convert it to SDR, tonemapping HDR and taking a converted SDR source back to its
++  //! own codes, then to coding as the GUI places SDR. dst is AV_PIX_FMT_BGRA, AV_PIX_FMT_RGB24 or
++  //! AV_PIX_FMT_RGBA64LE. Where gui, a premultiplied 8-bit overlay of the size of dst, is clear,
++  //! the pixel goes to sdr, AV_PIX_FMT_RGBA of that size, in SDR instead.
+   bool Convert(const AMLCaptureImage& src,
+                const AMLCaptureColor& color,
+                const AMLCaptureCoding& coding,
+@@ -0,4 +0,5 @@
+   CAMLCaptureScratch<uint16_t> m_composite;
+   std::vector<float> m_toneMap;
+   float m_toneMapLuminance{0.0f};
++  float m_toneMapSdrGamma{0.0f};
+ };

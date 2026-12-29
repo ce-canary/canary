@@ -10,12 +10,12 @@ a blue menu panel cyan.
 ---
  .../HwDecRender/RendererAML.cpp               |   7 +
  .../VideoRenderers/HwDecRender/RendererAML.h  |   1 +
- xbmc/utils/AMLCapture.cpp                     | 208 +++++++++++++++-
+ xbmc/utils/AMLCapture.cpp                     | 210 ++++++++++++++++-
  xbmc/utils/AMLCapture.h                       |   3 +
- xbmc/utils/AMLCaptureConvert.cpp              | 228 +++++++++++++++++-
+ xbmc/utils/AMLCaptureConvert.cpp              | 216 +++++++++++++++++-
  xbmc/utils/AMLCaptureConvert.h                |  47 +++-
  .../amlogic/WinSystemAmlogicGLESContext.h     |   4 +
- 7 files changed, 487 insertions(+), 11 deletions(-)
+ 7 files changed, 474 insertions(+), 14 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
@@ -49,7 +49,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 --- a/xbmc/utils/AMLCapture.cpp
 +++ b/xbmc/utils/AMLCapture.cpp
 @@ -0,13 +0,14 @@
- #include "utils/AMLUtils.h"
+ #include "utils/Base64.h"
  #include "utils/log.h"
  #include "windowing/GraphicContext.h"
 -#include "windowing/amlogic/WinSystemAmlogic.h"
@@ -64,6 +64,21 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  #include <cstring>
  #include <filesystem>
  #include <string>
+@@ -0,12 +0,12 @@
+   streamHeight = size(height, crop.Height(), streamHeight);
+ }
+ 
+-void DescribeSdr(int width, int height, CaptureResult& result)
++void DescribeSdr(int width, int height, AVPixelFormat format, CaptureResult& result)
+ {
+   result.width = static_cast<unsigned int>(width);
+   result.height = static_cast<unsigned int>(height);
+   result.stride = width * 4;
+-  result.format = AV_PIX_FMT_BGRA;
++  result.format = format;
+   result.color.primaries = AVCOL_PRI_BT709;
+   result.color.transfer = AVCOL_TRC_IEC61966_2_1;
+   result.color.range = AVCOL_RANGE_JPEG;
 @@ -0,10 +0,13 @@
                                                              m_spec.height * 4);
      const AMLCaptureImage dst = AMLCaptureImage::Packed(
@@ -82,14 +97,13 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  
      if (ok)
        m_buffer = std::move(buffer);
-@@ -0,6 +0,174 @@
+@@ -0,6 +0,173 @@
    std::unique_ptr<uint8_t[]> m_buffer;
  };
  
 +constexpr int FULL_SPAN_8 = 255;
 +constexpr int CODE_SPAN_8_TO_16 = 257;
 +
-+// a normalized coordinate in pixels
 +int Edge(float v, int pixels)
 +{
 +  return std::clamp(static_cast<int>(std::lround(v * pixels)), 0, pixels);
@@ -257,8 +271,12 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  std::mutex s_sessionLock;
  std::weak_ptr<CAMLCapture> s_session;
  } // namespace
-@@ -0,3 +0,29 @@
-   DescribeSdr(spec.width, spec.height, result);
+@@ -0,6 +0,29 @@
+   auto lease = spec.continuous ? Lease(width, height) : Lease();
+   result.pixels =
+       std::make_shared<CAMLVideoPixels>(weak_from_this(), std::move(lease), spec, width, height);
+-  DescribeSdr(spec.width, spec.height, result);
++  DescribeSdr(spec.width, spec.height, AV_PIX_FMT_BGRA, result);
    result.content = CaptureContent::VIDEO;
  }
 +
@@ -281,11 +299,8 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +
 +  result.pixels = std::make_shared<CAMLCompositePixels>(weak_from_this(), Lease(), result, coding,
 +                                                        GetVisibleRect());
-+  result.stride = static_cast<int>(result.width) * 4;
-+  result.format = AV_PIX_FMT_RGBA;
-+  result.color.primaries = AVCOL_PRI_BT709;
-+  result.color.transfer = AVCOL_TRC_IEC61966_2_1;
-+  result.color.range = AVCOL_RANGE_JPEG;
++  DescribeSdr(static_cast<int>(result.width), static_cast<int>(result.height), AV_PIX_FMT_RGBA,
++              result);
 +}
 diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
 --- a/xbmc/utils/AMLCapture.h
@@ -378,36 +393,18 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
    std::vector<float> linearToBt1886 = MakeLogTable(LinearToBt1886);
    std::vector<float> linearToSdr = MakeLogTable(LinearToSdr);
  };
-@@ -0,6 +0,29 @@
-   }
+@@ -0,6 +0,11 @@
+   Apply(BT2100_LMS_TO_RGB, lms, linear);
  }
  
-+// art coded past the title's peak is not shown as coded, so its ratios are not its colour
-+void LimitToPeakRow(const Planes& p, int width, float peak)
++uint16_t ClampTo16(float code)
 +{
-+  for (float* v : p)
-+  {
-+    for (int x = 0; x < width; x++)
-+      v[x] = std::min(v[x], peak);
-+  }
++  return static_cast<uint16_t>(std::clamp(code, 0.0f, 65535.0f) + 0.5f);
 +}
 +
-+// scale a pixel brighter than white back to it: a clip per channel would change its hue
-+void LimitToWhiteRow(const Planes& p, int width)
-+{
-+  for (int x = 0; x < width; x++)
-+  {
-+    const float brightest = std::max({p[0][x], p[1][x], p[2][x]});
-+    if (brightest <= 1.0f)
-+      continue;
-+    for (float* v : p)
-+      v[x] /= brightest;
-+  }
-+}
-+
- // in float, which stays within a code of double for these gamut matrices; the Dolby Vision
- // decode keeps double
- void ApplyRow(const Matrix& m, const Planes& p, int width)
+ // a row of pixels as three planes of floats, which each step converts in place
+ using Planes = std::array<float*, 3>;
+ 
 @@ -0,6 +0,15 @@
    }
  }
@@ -424,43 +421,6 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
  void YccRow(const uint16_t* y,
              const uint16_t* cb,
              const uint16_t* cr,
-@@ -0,6 +0,24 @@
-   }
- }
- 
-+// the GUI composite's HLG coding (gles_gui_composite.frag)
-+void LinearRowToHlg(const Tables& tables, const Planes& p, int width)
-+{
-+  const float* gain = tables.hlgInverseGain.data();
-+  const float* oetf = tables.sceneToHlg.data();
-+  for (int x = 0; x < width; x++)
-+  {
-+    float linear[3];
-+    for (int c = 0; c < 3; c++)
-+      linear[c] = std::max(p[c][x], 0.0f);
-+    const float luma =
-+        BT2020_KR * linear[0] + (1 - BT2020_KR - BT2020_KB) * linear[1] + BT2020_KB * linear[2];
-+    const float g = LookupLog(gain, luma);
-+    for (int c = 0; c < 3; c++)
-+      p[c][x] = LookupLog(oetf, linear[c] * g);
-+  }
-+}
-+
- // R'G'B' of an SDR signal, else linear BT.2020; true for linear
- bool DecodeRow(AMLCaptureSignal signal,
-                const uint16_t* y,
-@@ -0,6 +0,11 @@
-   return static_cast<uint8_t>(v * 255 + 0.5f);
- }
- 
-+uint16_t To16(float v)
-+{
-+  return static_cast<uint16_t>(v * 65535 + 0.5f);
-+}
-+
- // a row of planes to opaque 8-bit pixels, red at R and blue at B
- template<int R, int B>
- [[gnu::always_inline]] inline void StoreRow8(const Planes& p, int width, uint8_t* __restrict out)
 @@ -0,6 +0,20 @@
    }
  }
@@ -498,10 +458,10 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 +      dst.height <= 0 || (!bgra && dst.format != AV_PIX_FMT_RGBA64LE))
      return false;
  
-   if (!Stage(src, dst.width, dst.height))
-@@ -0,6 +0,9 @@
    const std::size_t plane = static_cast<std::size_t>(dst.width) * dst.height;
-   const std::vector<float>* toneMap = IsSdr(color.signal) ? nullptr : &GetToneMap(color.luminance);
+@@ -0,6 +0,9 @@
+   }
+ 
    const Tables& tables = GetTables();
 +  // an HDR coding holds the SDR video as the GUI shader places SDR
 +  const Matrix sdrToLinear =
@@ -509,8 +469,8 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
    std::vector<float> rows(static_cast<std::size_t>(dst.width) * 3);
    const Planes p = {rows.data(), rows.data() + dst.width, rows.data() + 2 * dst.width};
    for (int y = 0; y < dst.height; y++)
-@@ -0,7 +0,108 @@
-       ToneMapRow(tables.linearToSdr, *toneMap, p, dst.width);
+@@ -0,7 +0,137 @@
+       }
      }
  
 -    StoreRow8<2, 0>(p, dst.width, dst.data[0] + static_cast<std::ptrdiff_t>(y) * dst.linesize[0]);
@@ -540,7 +500,23 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 +            LookupLogRow(tables.linearToPQLog, v, width);
 +        }
 +        else
-+          LinearRowToHlg(tables, span, width);
++        {
++          // as the GUI composite codes HLG (gles_gui_composite.frag)
++          const float* gain = tables.hlgInverseGain.data();
++          const float* oetf = tables.sceneToHlg.data();
++          for (int x = 0; x < width; x++)
++          {
++            float linear[3];
++            for (int c = 0; c < 3; c++)
++              linear[c] = std::max(span[c][x], 0.0f);
++            const float brightness = BT2020_KR * linear[0] +
++                                     (1 - BT2020_KR - BT2020_KB) * linear[1] +
++                                     BT2020_KB * linear[2];
++            const float g = LookupLog(gain, brightness);
++            for (int c = 0; c < 3; c++)
++              span[c][x] = LookupLog(oetf, linear[c] * g);
++          }
++        }
 +      }
 +
 +      uint8_t* row = dst.data[0] + static_cast<std::ptrdiff_t>(y) * dst.linesize[0];
@@ -552,7 +528,7 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 +        for (int x = 0; x < width; x++, out += 4)
 +        {
 +          for (int c = 0; c < 3; c++)
-+            out[c] = To16(std::clamp(span[c][x], 0.0f, 1.0f));
++            out[c] = ClampTo16(span[c][x] * 65535);
 +          out[3] = 65535;
 +        }
 +      }
@@ -601,9 +577,22 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 +        for (float* v : span)
 +          LookupRow(tables.pqToLinear, v, width);
 +      }
-+      LimitToPeakRow(span, width, peak);
++      // art coded past the title's peak is not shown as coded, so its ratios are not its colour
++      for (float* v : span)
++      {
++        for (int x = 0; x < width; x++)
++          v[x] = std::min(v[x], peak);
++      }
 +      ApplyRow(toSdr, span, width);
-+      LimitToWhiteRow(span, width);
++      // scale a pixel brighter than white back to it: a clip per channel would change its hue
++      for (int x = 0; x < width; x++)
++      {
++        const float brightest = std::max({span[0][x], span[1][x], span[2][x]});
++        if (brightest <= 1.0f)
++          continue;
++        for (float* v : span)
++          v[x] /= brightest;
++      }
 +      for (float* v : span)
 +        LookupLogRow(tables.linearToSrgbLog, v, width);
 +
@@ -655,7 +644,7 @@ diff --git a/xbmc/utils/AMLCaptureConvert.h b/xbmc/utils/AMLCaptureConvert.h
  //! A view of pixels the caller owns; NV12 uses both planes, packed formats only the first.
  struct AMLCaptureImage
  {
-@@ -0,10 +0,36 @@
+@@ -0,15 +0,42 @@
    CAMLCaptureConvert& operator=(const CAMLCaptureConvert&) = delete;
  
    //! Copy the NV12 image src out of its mapping, scale it to the size of dst and convert it to
@@ -693,8 +682,6 @@ diff --git a/xbmc/utils/AMLCaptureConvert.h b/xbmc/utils/AMLCaptureConvert.h
 +  AMLCaptureImage GetCompositeImage(int width, int height);
  
  private:
-   bool Stage(const AMLCaptureImage& src, int width, int height);
-@@ -0,6 +0,7 @@
    SwsContext* m_scaleContext{nullptr};
    CAMLCaptureScratch<uint8_t> m_source;
    CAMLCaptureScratch<uint16_t> m_yuv;

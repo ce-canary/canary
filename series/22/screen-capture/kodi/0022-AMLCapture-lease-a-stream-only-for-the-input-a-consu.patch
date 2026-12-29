@@ -9,21 +9,24 @@ included. A shot held it until its read, other one-shots until their
 pixels went. The lease counted video as wanted before anything was
 read, and a shot never reads the NV12 stream it kept alive.
 ---
- xbmc/utils/AMLCapture.cpp | 22 ++++++++--------------
+ xbmc/utils/AMLCapture.cpp | 25 +++++++++----------------
  xbmc/utils/AMLCapture.h   |  9 +++------
- 2 files changed, 11 insertions(+), 20 deletions(-)
+ 2 files changed, 12 insertions(+), 22 deletions(-)
 
 diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 --- a/xbmc/utils/AMLCapture.cpp
 +++ b/xbmc/utils/AMLCapture.cpp
-@@ -0,7 +0,6 @@
+@@ -0,9 +0,7 @@
      if (m_spec.shot == CaptureScreenshot::NATIVE)
      {
-       m_buffer = ReadNative(*session);
+       AMLCaptureShotFrame shot;
+-      const bool read = session->ReadShot(m_spec.shot, m_shotWidth, m_shotHeight, shot);
 -      m_lease.reset();
-       return m_buffer.get();
-     }
+-      if (!read)
++      if (!session->ReadShot(m_spec.shot, m_shotWidth, m_shotHeight, shot))
+         return nullptr;
  
+       const AMLCaptureImage video = CAMLCapture::Crop(shot.frame.image, m_spec.rect);
 @@ -0,9 +0,6 @@
                               return convert.Convert(CAMLCapture::Crop(frame.image, m_spec.rect),
                                                      frame.color, AMLCaptureCoding(), dst);
@@ -100,18 +103,18 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +  auto lease = spec.continuous ? Lease(AMLCaptureInput::VIDEO, width, height) : nullptr;
    result.pixels =
        std::make_shared<CAMLVideoPixels>(weak_from_this(), std::move(lease), spec, width, height);
-   DescribeSdr(spec.width, spec.height, spec.shot == CaptureScreenshot::STANDARD, result);
+   DescribeSdr(spec.width, spec.height,
 @@ -0,8 +0,8 @@
+                : CGuiCompositeShaderGLES::PeakFromPQCode(winSystem->GetGuiSdrPeakLuminance());
    coding.whiteNits = white * PQ_PEAK_NITS;
  
-   const bool rgb = result.screenshot == CaptureScreenshot::STANDARD;
 -  result.pixels = std::make_shared<CAMLCompositePixels>(weak_from_this(), Lease(), result, coding,
 -                                                        GetVisibleRect());
 +  result.pixels =
 +      std::make_shared<CAMLCompositePixels>(weak_from_this(), result, coding, GetVisibleRect());
-   result.stride = static_cast<int>(result.width) * (rgb ? 3 : 4);
-   result.format = rgb ? AV_PIX_FMT_RGB24 : AV_PIX_FMT_RGBA;
-   result.color.primaries = AVCOL_PRI_BT709;
+   DescribeSdr(static_cast<int>(result.width), static_cast<int>(result.height),
+               result.screenshot == CaptureScreenshot::STANDARD ? AV_PIX_FMT_RGB24 : AV_PIX_FMT_RGBA,
+               result);
 diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
 --- a/xbmc/utils/AMLCapture.h
 +++ b/xbmc/utils/AMLCapture.h

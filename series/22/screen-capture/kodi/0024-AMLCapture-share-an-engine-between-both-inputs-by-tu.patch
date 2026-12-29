@@ -7,9 +7,9 @@ vdin1 carried one input per stream, so a screen read and a video read
 restarted it on every switch. The Hyperion feed beside a video capture
 got a few frames a second each, or one of them starved, by start order.
 ---
- xbmc/utils/AMLCapture.cpp | 702 ++++++++++++++++++++++++++++++--------
- xbmc/utils/AMLCapture.h   |  99 ++++--
- 2 files changed, 631 insertions(+), 170 deletions(-)
+ xbmc/utils/AMLCapture.cpp | 642 +++++++++++++++++++++++++++++---------
+ xbmc/utils/AMLCapture.h   |  95 ++++--
+ 2 files changed, 564 insertions(+), 173 deletions(-)
 
 diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 --- a/xbmc/utils/AMLCapture.cpp
@@ -137,7 +137,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +  return devices;
  }
  
- // the title peak, else fallback
+ float GetPeak(const AMLCaptureSource& source, float fallback)
 @@ -0,34 +0,46 @@
      LOST,
    };
@@ -149,8 +149,8 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +    NONE,
 +    //! another user owns the node's queue
 +    OWNED,
-+    //! no write-back channel for one of the inputs
-+    NO_CHANNEL,
++    //! vdin runs for another user
++    BUSY,
 +    //! the node takes no turns
 +    NO_TURNS,
 +  };
@@ -196,15 +196,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    AMLCaptureImage Image(unsigned int index) const;
    size_t GetLength(unsigned int index) const { return m_maps[index].second; }
    //! a read-only dmabuf of buffer `index`, which keeps the buffer after the stream closes; -1 on
-@@ -0,12 +0,16 @@
- 
- private:
-   bool Queue(unsigned int index);
--  bool Dequeue(unsigned int& index);
-+  //! `input` is the AMLCaptureInput of the frame, -1 for one the stream lacks; `entries` and
-+  //! `generation` the length and the wrapping count of the turns vdin filled it under
-+  bool Dequeue(unsigned int& index, int& input, std::chrono::steady_clock::time_point& stamp);
-   Wake Poll(int timeoutMs) const;
+@@ -0,7 +0,9 @@
  
    int m_fd{-1};
    int m_eventFd{-1};
@@ -322,7 +314,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 -    CLog::Log(logLevel, "CAMLCapture::{}: stream start failed: {}", __FUNCTION__, strerror(errno));
 +    const int error = errno;
 +    if (error == EBUSY)
-+      refusal = Refusal::NO_CHANNEL;
++      refusal = Refusal::BUSY;
 +    else if (error == EOPNOTSUPP)
 +      refusal = Refusal::NO_TURNS;
 +    CLog::Log(logLevel, "CAMLCapture::{}: stream start failed: {}", __FUNCTION__, strerror(error));
@@ -336,40 +328,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    return stream;
  }
  
-@@ -0,7 +0,9 @@
-   return ioctl(m_fd, VIDIOC_QBUF, &buffer) == 0;
- }
- 
--bool CAMLCapture::CStream::Dequeue(unsigned int& index)
-+bool CAMLCapture::CStream::Dequeue(unsigned int& index,
-+                                   int& input,
-+                                   std::chrono::steady_clock::time_point& stamp)
- {
-   v4l2_plane plane{};
-   v4l2_buffer buffer{};
-@@ -0,8 +0,20 @@
-   if (ioctl(m_fd, VIDIOC_DQBUF, &buffer) < 0)
-     return false;
- 
--  m_dequeued = std::chrono::steady_clock::now();
-   index = buffer.index;
-+  stamp =
-+      std::chrono::steady_clock::time_point(std::chrono::seconds(buffer.timestamp.tv_sec) +
-+                                            std::chrono::microseconds(buffer.timestamp.tv_usec));
-+  input = -1;
-+  if (buffer.flags & V4L2_BUF_FLAG_TIMECODE)
-+  {
-+    for (AMLCaptureInput tap : INPUTS)
-+    {
-+      if ((m_inputs & Bit(tap)) &&
-+          m_ports[static_cast<size_t>(tap)] == static_cast<int>(buffer.timecode.userbits[0]))
-+        input = static_cast<int>(tap);
-+    }
-+  }
-   return true;
- }
- 
-@@ -0,33 +0,42 @@
+@@ -0,11 +0,10 @@
    return ret > 0 && (fds[0].revents & POLLIN) ? Wake::FRAME : Wake::TIMEOUT;
  }
  
@@ -379,17 +338,30 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    std::lock_guard lock(m_bufferLock);
  
 -  const auto previous = m_dequeued;
-   unsigned int next = 0;
-+  int tag = -1;
-+  std::chrono::steady_clock::time_point stamp;
    // a DQBUF on an empty queue logs in the driver, so every one waits for poll
--  while (Poll(0) == Wake::FRAME && Dequeue(next))
-+  while (Poll(0) == Wake::FRAME && Dequeue(next, tag, stamp))
+   while (Poll(0) == Wake::FRAME)
    {
+@@ -0,25 +0,46 @@
+     if (ioctl(m_fd, VIDIOC_DQBUF, &buffer) < 0)
+       break;
+ 
+-    m_dequeued = std::chrono::steady_clock::now();
 -    if (m_parked >= 0 && m_borrows[m_parked] == 0)
 -      Queue(m_parked);
--    m_parked = static_cast<int>(next);
--    m_stamps[next] = previous;
+-    m_parked = static_cast<int>(buffer.index);
+-    m_stamps[buffer.index] = previous;
++    const unsigned int next = buffer.index;
++    int tag = -1;
++    if (buffer.flags & V4L2_BUF_FLAG_TIMECODE)
++    {
++      // the node input vdin filled it from
++      const auto& turn = buffer.timecode.userbits;
++      for (AMLCaptureInput tap : INPUTS)
++      {
++        if ((m_inputs & Bit(tap)) && m_ports[static_cast<size_t>(tap)] == static_cast<int>(turn[0]))
++          tag = static_cast<int>(tap);
++      }
++    }
 +    if (tag < 0)
 +    {
 +      Queue(next);
@@ -399,7 +371,9 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +    if (parked >= 0 && m_borrows[parked] == 0)
 +      Queue(parked);
 +    parked = static_cast<int>(next);
-+    m_stamps[next] = stamp;
++    m_stamps[next] =
++        std::chrono::steady_clock::time_point(std::chrono::seconds(buffer.timestamp.tv_sec) +
++                                              std::chrono::microseconds(buffer.timestamp.tv_usec));
    }
 -  if (m_parked < 0)
 +  int& parked = m_parked[static_cast<size_t>(input)];
@@ -409,7 +383,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 -  // vdin1 hands each frame over a vsync late and drops frames once the buffers no reader holds
 -  // are done, so after that many periods since the dequeue before it the newest may be old
 -  if (m_stopped || std::chrono::steady_clock::now() - m_stamps[m_parked] >= maxAge)
-+  // vdin hands a frame over a vsync after it finishes it, and each input takes its turn once
++  // vdin hands a frame over at the vsync that ends it, and each input takes its turn once
 +  // per round of the schedule, so a newer frame of the input is done after that
 +  const std::chrono::duration<float, std::milli> maxAge((m_entries + 1) * m_framePeriodMs);
 +  if (m_stopped || std::chrono::steady_clock::now() - m_stamps[parked] >= maxAge)
@@ -510,11 +484,12 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    if (session)
      CServiceBroker::GetJobManager()->Submit([session = std::move(session)] {});
  }
-@@ -0,7 +0,9 @@
+@@ -0,7 +0,10 @@
    m_source = source;
    m_staticsMeta.reset();
    m_presented = false;
 -  m_busy = false;
++  m_videoRect = {};
 +  ClearBusy();
 +  for (Engine& engine : m_engines)
 +    engine.unscheduled = false;
@@ -552,7 +527,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  }
  
  void CAMLCapture::SetVideoRect(const CRect& rect)
-@@ -0,13 +0,15 @@
+@@ -0,13 +0,14 @@
    return rect.Intersect(CRect(0.0f, 0.0f, 1.0f, 1.0f));
  }
  
@@ -564,7 +539,6 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +  if (stream)
    {
      m_closing++;
-+    m_streamChanges++;
      // a reader may still convert from it, so the node closes with its last holder
 -    m_stream->SetClosed(
 +    stream->SetClosed(
@@ -580,27 +554,42 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  }
  
  void CAMLCapture::Close(const std::shared_ptr<CStream>& stream)
-@@ -0,27 +0,45 @@
+@@ -0,38 +0,54 @@
+   return std::shared_ptr<void>(nullptr,
+                                [weak = weak_from_this(), input, width, height](void*)
+                                {
+-                                 if (const auto session = weak.lock())
+-                                   session->ReleaseLease(input, width, height);
++                                 const auto session = weak.lock();
++                                 if (!session)
++                                   return;
++                                 {
++                                   std::lock_guard guard(session->m_lock);
++                                   const auto consumer =
++                                       session->FindConsumer(input, width, height);
++                                   if (--consumer->leases == 0)
++                                   {
++                                     const uint32_t read = session->GetReadInputs();
++                                     session->m_consumers.erase(consumer);
++                                     if (session->GetReadInputs() != read)
++                                       session->ClearBusy();
++                                   }
++                                 }
++                                 session->CloseIdle();
+                                });
+ }
+ 
+-void CAMLCapture::ReleaseLease(AMLCaptureInput input, int width, int height)
++void CAMLCapture::CloseIdle()
+ {
+   {
      std::lock_guard lock(m_lock);
-     const auto it = FindConsumer(input, width, height);
-     if (--it->leases == 0)
-+    {
-+      const uint32_t read = GetReadInputs();
-       m_consumers.erase(it);
+-    const auto it = FindConsumer(input, width, height);
+-    if (--it->leases == 0)
+-      m_consumers.erase(it);
 -    // a shot closes its own stream
 -    if (!m_stream || m_stream->GetPixelFormat() == PIX_FMT_YUV422_10P ||
 -        HasLease(m_stream->GetInput()))
-+      if (GetReadInputs() != read)
-+        ClearBusy();
-+    }
-+  }
-+  CloseIdle();
-+}
-+
-+void CAMLCapture::CloseIdle()
-+{
-+  {
-+    std::lock_guard lock(m_lock);
 +    const std::vector<Plan> plans = Place();
 +    bool idle = false;
 +    for (size_t engine = 0; engine < m_engines.size(); engine++)
@@ -643,9 +632,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  
 -bool CAMLCapture::HasLease(AMLCaptureInput input) const
 +bool CAMLCapture::IsIdle(const Engine& engine, const Plan& plan) const
- {
--  return std::any_of(m_consumers.begin(), m_consumers.end(),
--                     [input](const Consumer& consumer) { return consumer.input == input; });
++{
 +  // a shot closes its own stream
 +  return engine.stream && engine.stream->GetPixelFormat() != PIX_FMT_YUV422_10P && plan.inputs == 0;
 +}
@@ -671,7 +658,9 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +}
 +
 +std::vector<CAMLCapture::Plan> CAMLCapture::Place()
-+{
+ {
+-  return std::any_of(m_consumers.begin(), m_consumers.end(),
+-                     [input](const Consumer& consumer) { return consumer.input == input; });
 +  const std::vector<AMLCaptureDevice>& devices = FindDevices();
 +  std::vector<Plan> plans(devices.size());
 +  const auto add = [&plans](Consumer& consumer, size_t engine)
@@ -844,7 +833,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  
    if (map != MAP_FAILED)
    {
-@@ -0,16 +0,22 @@
+@@ -0,14 +0,19 @@
  }
  
  bool CAMLCapture::ReadStream(std::unique_lock<std::mutex>& open,
@@ -862,112 +851,57 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +  const AMLCaptureDevice& device = FindDevices()[engine];
 +  const bool shot = pixelFormat == PIX_FMT_YUV422_10P;
 +  uint32_t inputs = Bit(input);
-+  uint32_t replaced = 0;
    std::shared_ptr<CStream> stream;
--  std::shared_ptr<CStream> stale;
-+  std::vector<std::shared_ptr<CStream>> stale;
+   std::shared_ptr<CStream> stale;
    AMLCaptureSource source;
-   // the store lock is never taken under m_lock
-   AMLFrameMetadataPtr meta = CAMLFrameMetadataStore::GetInstance().Get();
-@@ -0,44 +0,152 @@
+@@ -0,16 +0,37 @@
      std::lock_guard lock(m_lock);
      if (!CanRead(input))
        return Unreadable(logCause);
 -    for (const Consumer& consumer : m_consumers)
 +    const std::vector<Plan> plans = Place();
-+    // on a node without turns, or with an input it refused, each reader runs its own input, at
-+    // the size its consumers read
-+    const auto wanted = [&](size_t e, AMLCaptureInput tap)
-+    {
-+      const Engine& node = m_engines[e];
-+      if (!(node.unscheduled || (node.busy & plans[e].inputs)) ||
-+          std::popcount(plans[e].inputs) < 2)
-+        return plans[e];
-+      Plan plan{Bit(tap)};
-+      for (const Consumer& consumer : m_consumers)
-+      {
-+        if (consumer.engine == static_cast<int>(e) && consumer.input == tap)
-+        {
-+          plan.width = std::max(plan.width, consumer.width);
-+          plan.height = std::max(plan.height, consumer.height);
-+        }
-+      }
-+      return plan;
-+    };
 +    if (!shot)
      {
 -      if (consumer.input != input || pixelFormat != V4L2_PIX_FMT_NV12)
+-        continue;
+-      width = std::max(width, consumer.width);
+-      height = std::max(height, consumer.height);
 +      // a consumer came or went since the reader chose the engine
 +      if (FindConsumer(input, width, height)->engine != static_cast<int>(engine))
 +      {
 +        refused = true;
 +        return false;
 +      }
-+      const Plan plan = wanted(engine, input);
++      Plan plan = plans[engine];
++      // on a node without turns, or with an input it refused, each reader runs its own input, at
++      // the size its consumers read
++      if ((node.unscheduled || (node.busy & plan.inputs)) && std::popcount(plan.inputs) > 1)
++      {
++        plan = {Bit(input)};
++        for (const Consumer& consumer : m_consumers)
++        {
++          if (consumer.engine == static_cast<int>(engine) && consumer.input == input)
++          {
++            plan.width = std::max(plan.width, consumer.width);
++            plan.height = std::max(plan.height, consumer.height);
++          }
++        }
++      }
 +      inputs = plan.inputs;
 +      width = plan.width;
 +      height = plan.height;
-+      // an input the node refused moves to another engine rather than closing another stream
-+      const std::vector<AMLCaptureDevice>& devices = FindDevices();
-+      bool elsewhere = false;
-+      for (size_t e = 0; e < devices.size(); e++)
-+        elsewhere = elsewhere ||
-+                    (e != engine && devices[e].Offers(input) && !(m_engines[e].busy & Bit(input)));
-+      if (elsewhere && (node.busy & inputs) && node.stream &&
-+          (node.stream->GetInputs() & plans[engine].inputs & ~inputs))
-+      {
-+        for (Consumer& consumer : m_consumers)
-+        {
-+          if (consumer.engine == static_cast<int>(engine) && consumer.input == input)
-+            consumer.engine = -1;
-+        }
-+        refused = true;
-+        return false;
-+      }
-+    }
-+    if (node.stream && !node.stream->Matches(inputs, pixelFormat, width, height))
-+    {
-+      replaced = node.stream->GetInputs();
-+      stale.push_back(TakeStream(engine));
-+    }
-+    stream = node.stream;
-+    // our streams that no longer match still hold write-back channels the open may need
-+    for (size_t other = 0; !stream && other < m_engines.size(); other++)
-+    {
-+      const std::shared_ptr<CStream>& otherStream = m_engines[other].stream;
-+      if (!otherStream || otherStream->GetPixelFormat() != V4L2_PIX_FMT_NV12)
-         continue;
--      width = std::max(width, consumer.width);
--      height = std::max(height, consumer.height);
-+      const Plan plan = wanted(other, otherStream->GetInputs() & Bit(AMLCaptureInput::SCREEN)
-+                                          ? AMLCaptureInput::SCREEN
-+                                          : AMLCaptureInput::VIDEO);
-+      if (!otherStream->Matches(plan.inputs, V4L2_PIX_FMT_NV12, plan.width, plan.height))
-+        stale.push_back(TakeStream(other));
      }
 -    if (m_stream && !m_stream->Matches(input, pixelFormat, width, height))
 -      stale = TakeStream();
 -    stream = m_stream;
-     UpdateStatics(std::move(meta));
-     source = m_source;
-   }
--  Close(stale);
--  stale.reset();
-+  for (const auto& old : stale)
-+    Close(old);
-+  stale.clear();
- 
-   if (!stream)
-   {
-     uint32_t epoch = 0;
-+    uint32_t changes = 0;
-     {
-       std::unique_lock lock(m_lock);
-       m_closed.wait(lock, [this] { return m_closing == 0; });
-       if (!CanRead(input))
-         return Unreadable(logCause);
++    if (node.stream && !node.stream->Matches(inputs, pixelFormat, width, height))
++      stale = TakeStream(engine);
++    stream = node.stream;
+     // the metadata object changes with the dynamic payloads, the statics rarely
+     if (meta != m_staticsMeta &&
+         (!meta || !m_staticsMeta || meta->hdrMdcv != m_staticsMeta->hdrMdcv ||
+@@ -0,17 +0,54 @@
        epoch = m_displayEpoch;
-+      changes = m_streamChanges;
      }
  
 -    bool busy = false;
@@ -980,7 +914,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +            ? SHOT_BUFFERS
 +            : BUFFERS_PER_INPUT * static_cast<unsigned int>(std::popcount(inputs)) + STREAM_BUFFERS;
 +    stream = CStream::Open(device, inputs, pixelFormat, buffers, width, height, logLevel, refusal);
-+    const bool busy = refusal == CStream::Refusal::OWNED || refusal == CStream::Refusal::NO_CHANNEL;
++    const bool busy = refusal == CStream::Refusal::OWNED || refusal == CStream::Refusal::BUSY;
      if (!busy)
 -      m_openFailed = !stream;
 +      node.openFailed = !stream;
@@ -992,13 +926,8 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 -    wasBusy = busy;
 +    if (!shot)
 +    {
-+      // a mode set, a change of our own streams and a shot meanwhile refuse an open too
-+      const bool ours =
-+          epoch != m_displayEpoch || changes != m_streamChanges ||
-+          std::any_of(m_engines.begin(), m_engines.end(),
-+                      [](const Engine& other) {
-+                        return other.stream && other.stream->GetPixelFormat() == PIX_FMT_YUV422_10P;
-+                      });
++      // a mode set meanwhile refuses an open too
++      const bool ours = epoch != m_displayEpoch;
 +      // an open ends the refusals of its inputs, and of all inputs when another user owned the node
 +      if (stream)
 +      {
@@ -1007,18 +936,13 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +      }
 +      const uint32_t wasBusy = node.busy;
 +      const bool wasScheduled = !node.unscheduled;
-+      // vdin names no input it lacks a channel for, so of several the open added the reader's
-+      // is kept and retried alone
-+      uint32_t added = inputs & ~replaced;
-+      if (added == 0)
-+        added = inputs;
 +      if (!ours && refusal == CStream::Refusal::OWNED)
 +      {
 +        node.busy = Bit(AMLCaptureInput::SCREEN) | Bit(AMLCaptureInput::VIDEO);
 +        node.owned = true;
 +      }
-+      else if (!ours && refusal == CStream::Refusal::NO_CHANNEL)
-+        node.busy |= std::popcount(added) == 1 ? added : added & ~Bit(input);
++      else if (!ours && refusal == CStream::Refusal::BUSY)
++        node.busy |= inputs;
 +      node.unscheduled =
 +          node.unscheduled || (epoch == m_displayEpoch && refusal == CStream::Refusal::NO_TURNS);
 +      refused = node.busy != wasBusy || (wasScheduled && node.unscheduled);
@@ -1027,7 +951,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +    {
 +      const bool unscheduled = refusal == CStream::Refusal::NO_TURNS;
 +      CLog::Log(LOGWARNING, "CAMLCapture::{}: {} refused inputs {:#x}: {}", __FUNCTION__,
-+                device.path, inputs, unscheduled ? "no turns" : "no room");
++                device.path, inputs, unscheduled ? "no turns" : "busy");
 +      // the consumers it was refused for are placed again; without turns the reader's stays
 +      const uint32_t moved = unscheduled ? ~Bit(input) : node.busy;
 +      for (Consumer& consumer : m_consumers)
@@ -1039,13 +963,12 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
      if (!stream)
        return false;
      // a stream opened across a mode set still holds the old mode
-@@ -0,18 +0,16 @@
+@@ -0,25 +0,22 @@
      }
      if (!CanRead(input))
        return Unreadable(logCause);
 -    m_stream = stream;
 +    node.stream = stream;
-+    m_streamChanges++;
    }
 -  // a shot keeps the node until its stream closes
 -  if (pixelFormat == V4L2_PIX_FMT_NV12)
@@ -1060,24 +983,18 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    const CStream::Wake wake =
 -      stream->Take(maxAge, index) ? CStream::Wake::FRAME : stream->Wait(waitMs, index);
 +      stream->Take(input, index) ? CStream::Wake::FRAME : stream->Wait(input, waitMs, index);
-   if (wake == CStream::Wake::FRAME)
-   {
-     AMLCaptureFrame frame;
-@@ -0,10 +0,11 @@
+   // vdin1 stopped the stream without the reader, so the next read opens a new one
+   if (wake == CStream::Wake::LOST)
    {
      {
        std::lock_guard lock(m_lock);
 -      if (m_stream == stream)
 -        stale = TakeStream();
 +      if (node.stream == stream)
-+        stale.push_back(TakeStream(engine));
++        stale = TakeStream(engine);
      }
--    Close(stale);
-+    for (const auto& old : stale)
-+      Close(old);
+     Close(stale);
      CLog::Log(LOGWARNING, "CAMLCapture::{}: vdin1 stopped the stream", __FUNCTION__);
-     return false;
-   }
 @@ -0,7 +0,7 @@
    if (wake == CStream::Wake::TIMEOUT)
    {
@@ -1149,16 +1066,23 @@ diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
    bool Read(AMLCaptureInput input, int width, int height, const ReadFunc& use);
    //! Consumer thread: copy out a frame of a one-shot 10-bit video stream of the size asked for;
    //! vdin1 settles what it delivers. The stream closes before this returns; a continuous reader
-@@ -0,59 +0,96 @@
+@@ -0,7 +0,6 @@
+     CAMLCaptureConvert convert;
+   };
+ 
+-  //! the leases of one input and size
+   struct Consumer
+   {
+     AMLCaptureInput input{AMLCaptureInput::VIDEO};
+@@ -0,56 +0,84 @@
      int leases{0};
      //! kept while the leases last, so a consumer converts beside the others
      std::shared_ptr<ConsumerConvert> convert;
 +    bool read{false};
-+    //! the engine placement gave it, -1 for none
++    //! -1 for none
 +    int engine{-1};
 +  };
 +
-+  //! what an engine's stream carries
 +  struct Plan
 +  {
 +    uint32_t inputs{0};
@@ -1167,15 +1091,14 @@ diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
 +    int consumers{0};
 +  };
 +
-+  //! a vdin node; the stream, busy, owned and unscheduled are guarded by m_lock
++  //! a vdin node; all but `open` and openFailed are guarded by m_lock
 +  struct Engine
 +  {
 +    std::shared_ptr<CStream> stream;
 +    //! serializes the opens and closes of its readers; a shot holds it across its stream, never
 +    //! taken by Stop or by a frame's return
 +    std::mutex open;
-+    //! the inputs an open of the node was refused for: another user holds it, or no write-back
-+    //! channel serves them
++    //! the inputs an open of the node was refused for
 +    uint32_t busy{0};
 +    //! busy holds both inputs because another user owned the node
 +    bool owned{false};
@@ -1188,12 +1111,11 @@ diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
    };
  
    //! Keeps a stream of input at least width x height running until the last lease is released.
-   //! A continuous consumer holds one from its tap on, every read for its own duration.
+-  //! A continuous consumer holds one from its tap on, every read for its own duration.
    std::shared_ptr<void> Lease(AMLCaptureInput input, int width, int height);
-   void ReleaseLease(AMLCaptureInput input, int width, int height);
+-  void ReleaseLease(AMLCaptureInput input, int width, int height);
 -  //! `open` holds m_readLock, which an NV12 read releases once its stream runs; `use` runs on
 -  //! buffer `index`, which is returned after it. With `logCause`, it logs why it gets no frame
-+  //! closes in a job the streams placement leaves without a consumer
 +  void CloseIdle();
 +  //! `open` holds the open lock of `engine`, which an NV12 read releases once its stream runs; `use`
 +  //! runs on buffer `index`, which is returned after it. `refused` tells that a refused open
@@ -1221,19 +1143,15 @@ diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
    void Close(const std::shared_ptr<CStream>& stream);
    //! m_lock must be held
    std::vector<Consumer>::iterator FindConsumer(AMLCaptureInput input, int width, int height);
-+  //! m_lock must be held: the engine runs a stream `plan` gives no consumer
-+  bool IsIdle(const Engine& engine, const Plan& plan) const;
-+  //! m_lock must be held: the inputs of the consumers that read
-+  uint32_t GetReadInputs() const;
    //! m_lock must be held
 -  bool HasLease(AMLCaptureInput input) const;
++  bool IsIdle(const Engine& engine, const Plan& plan) const;
++  //! m_lock must be held
++  uint32_t GetReadInputs() const;
++  //! m_lock must be held
 +  void ClearBusy();
-+  //! m_lock must be held: places the consumers that read without an engine, in lease order, and
-+  //! returns per engine what its stream carries
++  //! m_lock must be held; places the consumers that read without an engine, in lease order
 +  std::vector<Plan> Place();
-   AMLCaptureColor GetSignal(const AMLCaptureSource& source) const;
-   //! m_lock must be held
-   void UpdateStatics(std::shared_ptr<const AMLFrameMetadata> meta);
  
    std::mutex m_lock;
 -  std::shared_ptr<CStream> m_stream;
@@ -1241,10 +1159,7 @@ diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
 +  std::vector<Engine> m_engines;
 +  //! taken streams not gone yet, which hold their node and write-back channels until then
    int m_closing{0};
-+  //! bumped when one of our streams is stored or taken; an open beside such a change may be
-+  //! refused for it
-+  uint32_t m_streamChanges{0};
-   std::condition_variable m_closed;
+   std::condition_variable m_streamsChanged;
    std::vector<Consumer> m_consumers;
    bool m_displayLost{false};
    uint32_t m_displayEpoch{0};

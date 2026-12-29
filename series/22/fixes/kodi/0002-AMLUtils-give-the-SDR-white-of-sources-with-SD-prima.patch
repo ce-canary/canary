@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 27 Dec 2026 22:24:37 -0600
+Subject: [PATCH] AMLUtils: give the SDR white of sources with SD primaries
+
+An SD source with SD primaries, such as a DVD, had no known SDR white
+when shown as HDR10 or Dolby Vision, though the drivers convert it like
+any other SDR source. An SDR PGS subtitle on such a file was then not
+matched to the brightness of the video.
+---
+ xbmc/utils/AMLUtils.cpp | 5 ++---
+ 1 file changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/xbmc/utils/AMLUtils.cpp b/xbmc/utils/AMLUtils.cpp
+--- a/xbmc/utils/AMLUtils.cpp
++++ b/xbmc/utils/AMLUtils.cpp
+@@ -0,9 +0,8 @@
+     output.colorSpace = AVCOL_SPC_BT2020_NCL;
+     output.colorPrimaries = AVCOL_PRI_BT2020;
+     output.colorTransfer = AVCOL_TRC_SMPTE2084;
+-    // graphics are matched to bt.709 sources only
+-    const bool bt709 =
+-        source.colorPrimaries == AVCOL_PRI_BT709 || source.colorPrimaries == AVCOL_PRI_UNSPECIFIED;
++    // the drivers take every sdr source but bt.2020 as bt.709; graphics are matched to those only
++    const bool bt709 = source.colorPrimaries != AVCOL_PRI_BT2020;
+     if (bt709 && dvByVsEngine)
+     {
+       output.sdrWhite = DV_SDR_WHITE;

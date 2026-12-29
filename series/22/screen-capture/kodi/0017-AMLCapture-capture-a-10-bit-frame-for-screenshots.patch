@@ -8,11 +8,11 @@ HDR gradients and speckles Dolby Vision highlights, while vdin1 can give
 VD1 as 10-bit 4:2:2.
 ---
  .../HwDecRender/RendererAML.cpp               |   1 +
- xbmc/utils/AMLCapture.cpp                     | 197 +++++++++++++++---
+ xbmc/utils/AMLCapture.cpp                     | 200 +++++++++++++++---
  xbmc/utils/AMLCapture.h                       |  33 ++-
- xbmc/utils/AMLCaptureConvert.cpp              | 119 ++++++++++-
+ xbmc/utils/AMLCaptureConvert.cpp              | 158 +++++++++++---
  xbmc/utils/AMLCaptureConvert.h                |  16 +-
- 5 files changed, 324 insertions(+), 42 deletions(-)
+ 5 files changed, 341 insertions(+), 67 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
@@ -38,9 +38,9 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +constexpr unsigned int SHOT_BUFFERS = 1;
 +// V4L2_PIX_FMT_FLAG_AML_COSITED_CHROMA in the vendor tvin.h
 +constexpr uint8_t PIX_FMT_FLAG_COSITED_CHROMA = 0x80;
- // DV player-led, dv2hdr and sdr2hdr frames are already display-mapped
+ // the target peak of the Dolby Vision core in HDR10 output (amdv_target_max in the driver); the
+ // other display-mapped signals take it too, as Kodi does not read their peak
  constexpr float MAPPED_PEAK_NITS = 1000.0f;
- // the grade of a Dolby Vision TV-led signal when the stream carries no HDR statics
 @@ -0,12 +0,15 @@
      const AMLCaptureImage dst = AMLCaptureImage::Packed(
          AV_PIX_FMT_BGRA, m_spec.width, m_spec.height, buffer.get(), m_spec.width * 4);
@@ -200,6 +200,16 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    request.type = BUFFER_TYPE;
    request.memory = V4L2_MEMORY_MMAP;
    if (ioctl(stream->m_fd, VIDIOC_REQBUFS, &request) < 0 || request.count == 0)
+@@ -0,6 +0,9 @@
+ 
+ bool CAMLCapture::CStream::Queue(unsigned int index)
+ {
++  if (m_stopped)
++    return false;
++
+   v4l2_plane plane{};
+   v4l2_buffer buffer{};
+   buffer.index = index;
 @@ -0,14 +0,33 @@
    }
  }
@@ -282,13 +292,12 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +    }
 +    if (map == MAP_FAILED)
 +    {
-+      CLog::Log(LOGWARNING, "CAMLCapture::{}: no dmabuf of the frame: {}", __FUNCTION__,
-+                strerror(errno));
++      CLog::Log(LOGWARNING, "CAMLCapture::ReadShot: no dmabuf of the frame: {}", strerror(errno));
 +      if (dmabuf >= 0)
 +        close(dmabuf);
 +      return false;
 +    }
-+    // vdin1 must not refill the exported buffer once it is queued again
++    // a stopped stream queues no buffer again, so vdin1 cannot refill the exported one
 +    stream.Stop();
 +    return true;
 +  };
@@ -315,7 +324,8 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +  }
 +
 +  if (!ok)
-+    CLog::Log(LOGWARNING, "CAMLCapture::{}: no 10-bit frame at {}x{}", __FUNCTION__, width, height);
++    CLog::Log(IsPresented() ? LOGWARNING : LOGDEBUG, "CAMLCapture::{}: no 10-bit frame at {}x{}",
++              __FUNCTION__, width, height);
 +  return ok;
 +}
 +
@@ -342,7 +352,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +    if (m_stream && !m_stream->Matches(input, pixelFormat, width, height))
        stale = TakeStream();
      stream = m_stream;
-     UpdateStatics(std::move(meta));
+     // the metadata object changes with the dynamic payloads, the statics rarely
 @@ -0,7 +0,7 @@
  
      bool busy = false;
@@ -459,7 +469,7 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
  
  constexpr float LIMITED_BLACK = 16.0f;
  constexpr float LIMITED_LUMA_SPAN = 219.0f;
-@@ -0,6 +0,83 @@
+@@ -0,6 +0,73 @@
    }
  }
  
@@ -530,49 +540,10 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 +  UpsampleChroma(cr, pairs, src.cositedChroma);
 +}
 +
-+// full pack to YUV444P16 planes of the source size
-+void UnpackFullPack(const AMLCaptureImage& src, uint16_t* y, uint16_t* cb, uint16_t* cr)
-+{
-+  for (int row = 0; row < src.height; row++)
-+  {
-+    const std::size_t offset = static_cast<std::size_t>(row) * src.width;
-+    UnpackFullPackRow(src, row, y + offset, cb + offset, cr + offset);
-+  }
-+}
-+
  uint8_t To8(float v)
  {
    return static_cast<uint8_t>(v * 255 + 0.5f);
-@@ -0,6 +0,28 @@
-                     reinterpret_cast<uint8_t*>(m_yuv.Data() + 2 * plane), nullptr};
-   const int yuvStride[] = {width * 2, width * 2, width * 2, 0};
- 
-+  // a full pack is the caller's copy, so it is unpacked straight to planes
-+  if (src.fullPack)
-+  {
-+    const std::size_t srcPlane = static_cast<std::size_t>(src.width) * src.height;
-+    m_unpacked.Resize(srcPlane * 3);
-+    UnpackFullPack(src, m_unpacked.Data(), m_unpacked.Data() + srcPlane,
-+                   m_unpacked.Data() + 2 * srcPlane);
-+    m_scaleContext = sws_getCachedContext(
-+        m_scaleContext, src.width, src.height, AV_PIX_FMT_YUV444P16LE, width, height,
-+        AV_PIX_FMT_YUV444P16LE, SWS_BILINEAR, nullptr, nullptr, nullptr);
-+    if (!m_scaleContext)
-+      return false;
-+
-+    const uint8_t* srcData[] = {reinterpret_cast<const uint8_t*>(m_unpacked.Data()),
-+                                reinterpret_cast<const uint8_t*>(m_unpacked.Data() + srcPlane),
-+                                reinterpret_cast<const uint8_t*>(m_unpacked.Data() + 2 * srcPlane),
-+                                nullptr};
-+    const int srcStride[] = {src.width * 2, src.width * 2, src.width * 2, 0};
-+    sws_scale(m_scaleContext, srcData, srcStride, 0, src.height, yuv, yuvStride);
-+    return true;
-+  }
-+
-   // the capture mapping is uncached: one sequential read, and every pass after it on the copy
-   const std::size_t luma = static_cast<std::size_t>(src.width) * src.height;
-   m_source.Resize(luma + luma / 2);
-@@ -0,14 +0,18 @@
+@@ -0,38 +0,63 @@
                                   const AMLCaptureImage* sdr)
  {
    const bool bgra = dst.format == AV_PIX_FMT_BGRA;
@@ -582,30 +553,102 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 +      dst.width <= 0 || dst.height <= 0 || (!bgra && dst.format != AV_PIX_FMT_RGBA64LE))
      return false;
  
--  if (!Stage(src, dst.width, dst.height))
+-  const std::size_t plane = static_cast<std::size_t>(dst.width) * dst.height;
+-  const std::size_t srcPlane = static_cast<std::size_t>(src.width) * src.height;
 +  // a full pack at the output size is unpacked a row at a time, which spares the planes
 +  const bool packRows = src.fullPack && src.width == dst.width && src.height == dst.height;
-+  if (packRows)
-+    m_yuv.Resize(static_cast<std::size_t>(dst.width) * 3);
-+  else if (!Stage(src, dst.width, dst.height))
-     return false;
- 
--  const std::size_t plane = static_cast<std::size_t>(dst.width) * dst.height;
 +  const std::size_t plane = static_cast<std::size_t>(dst.width) * (packRows ? 1 : dst.height);
-   const std::vector<float>* toneMap = IsSdr(color.signal) ? nullptr : &GetToneMap(color.luminance);
-   const Tables& tables = GetTables();
-   // an HDR coding holds the SDR video as the GUI shader places SDR
-@@ -0,7 +0,9 @@
+   m_yuv.Resize(plane * 3);
+-  const uint8_t* srcData[4]{};
+-  int srcStride[4]{};
+-  // the capture mapping is uncached: one sequential read, and every pass after it on the copy
+-  m_source.Resize(srcPlane + srcPlane / 2);
+-  for (int c = 0; c < 2; c++)
++  if (!packRows)
+   {
+-    uint8_t* copy = m_source.Data() + c * srcPlane;
+-    for (int y = 0; y < src.height / (c + 1); y++)
+-      std::memcpy(copy + static_cast<std::size_t>(y) * src.width,
+-                  src.data[c] + static_cast<std::ptrdiff_t>(y) * src.linesize[c], src.width);
+-    srcData[c] = copy;
+-    srcStride[c] = src.width;
+-  }
+-
+-  m_scaleContext = sws_getCachedContext(m_scaleContext, src.width, src.height, AV_PIX_FMT_NV12,
+-                                        dst.width, dst.height, AV_PIX_FMT_YUV444P16LE, SWS_BILINEAR,
+-                                        nullptr, nullptr, nullptr);
+-  if (!m_scaleContext)
+-    return false;
++    const std::size_t srcPlane = static_cast<std::size_t>(src.width) * src.height;
++    const uint8_t* srcData[4]{};
++    int srcStride[4]{};
++    if (src.fullPack)
++    {
++      // the caller's copy, so it is unpacked straight to planes
++      m_unpacked.Resize(srcPlane * 3);
++      uint16_t* unpacked = m_unpacked.Data();
++      for (int y = 0; y < src.height; y++)
++      {
++        uint16_t* luma = unpacked + static_cast<std::size_t>(y) * src.width;
++        UnpackFullPackRow(src, y, luma, luma + srcPlane, luma + 2 * srcPlane);
++      }
++      for (int c = 0; c < 3; c++)
++      {
++        srcData[c] = reinterpret_cast<const uint8_t*>(unpacked + c * srcPlane);
++        srcStride[c] = src.width * 2;
++      }
++    }
++    else
++    {
++      // the capture mapping is uncached: one sequential read, and every pass after it on the copy
++      m_source.Resize(srcPlane + srcPlane / 2);
++      for (int c = 0; c < 2; c++)
++      {
++        uint8_t* copy = m_source.Data() + c * srcPlane;
++        for (int y = 0; y < src.height / (c + 1); y++)
++          std::memcpy(copy + static_cast<std::size_t>(y) * src.width,
++                      src.data[c] + static_cast<std::ptrdiff_t>(y) * src.linesize[c], src.width);
++        srcData[c] = copy;
++        srcStride[c] = src.width;
++      }
++    }
+ 
+-  uint8_t* yuv[] = {reinterpret_cast<uint8_t*>(m_yuv.Data()),
+-                    reinterpret_cast<uint8_t*>(m_yuv.Data() + plane),
+-                    reinterpret_cast<uint8_t*>(m_yuv.Data() + 2 * plane), nullptr};
+-  const int yuvStride[] = {dst.width * 2, dst.width * 2, dst.width * 2, 0};
+-  sws_scale(m_scaleContext, srcData, srcStride, 0, src.height, yuv, yuvStride);
++    m_scaleContext = sws_getCachedContext(m_scaleContext, src.width, src.height,
++                                          src.fullPack ? AV_PIX_FMT_YUV444P16LE : AV_PIX_FMT_NV12,
++                                          dst.width, dst.height, AV_PIX_FMT_YUV444P16LE,
++                                          SWS_BILINEAR, nullptr, nullptr, nullptr);
++    if (!m_scaleContext)
++      return false;
++
++    uint8_t* yuv[] = {reinterpret_cast<uint8_t*>(m_yuv.Data()),
++                      reinterpret_cast<uint8_t*>(m_yuv.Data() + plane),
++                      reinterpret_cast<uint8_t*>(m_yuv.Data() + 2 * plane), nullptr};
++    const int yuvStride[] = {dst.width * 2, dst.width * 2, dst.width * 2, 0};
++    sws_scale(m_scaleContext, srcData, srcStride, 0, src.height, yuv, yuvStride);
++  }
+ 
+   const bool toneMap =
+       color.signal != AMLCaptureSignal::SDR && color.signal != AMLCaptureSignal::DV_SDR;
+@@ -0,9 +0,11 @@
    const Planes p = {rows.data(), rows.data() + dst.width, rows.data() + 2 * dst.width};
    for (int y = 0; y < dst.height; y++)
    {
 -    const uint16_t* luma = m_yuv.Data() + static_cast<std::size_t>(y) * dst.width;
+-    const uint16_t* cb = luma + plane;
+-    const uint16_t* cr = cb + plane;
 +    uint16_t* luma = m_yuv.Data() + (packRows ? 0 : static_cast<std::size_t>(y) * dst.width);
++    uint16_t* cb = luma + plane;
++    uint16_t* cr = cb + plane;
 +    if (packRows)
-+      UnpackFullPackRow(src, y, luma, luma + plane, luma + 2 * plane);
-     if (DecodeRow(color.signal, luma, luma + plane, luma + 2 * plane, dst.width, tables, p))
++      UnpackFullPackRow(src, y, luma, cb, cr);
+     // to R'G'B' of an SDR signal, else to linear BT.2020
+     switch (color.signal)
      {
-       ApplyRow(BT2020_TO_BT709, p, dst.width);
 diff --git a/xbmc/utils/AMLCaptureConvert.h b/xbmc/utils/AMLCaptureConvert.h
 --- a/xbmc/utils/AMLCaptureConvert.h
 +++ b/xbmc/utils/AMLCaptureConvert.h

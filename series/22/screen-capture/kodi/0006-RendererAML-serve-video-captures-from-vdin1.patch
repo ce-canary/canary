@@ -7,12 +7,12 @@ The Amlogic renderer puts video on a hardware layer and has no
 CaptureVideoFrame, so every video capture fails: bookmark thumbnails,
 RenderCapture and the video half of a screenshot.
 ---
- .../HwDecRender/RendererAML.cpp               |  63 ++++++++
+ .../HwDecRender/RendererAML.cpp               |  68 ++++++++-
  .../VideoRenderers/HwDecRender/RendererAML.h  |   5 +
- xbmc/utils/AMLCapture.cpp                     | 141 ++++++++++++++++++
+ xbmc/utils/AMLCapture.cpp                     | 140 ++++++++++++++++++
  xbmc/utils/AMLCapture.h                       |  25 ++++
  xbmc/utils/AMLCaptureConvert.h                |  12 ++
- 5 files changed, 246 insertions(+)
+ 5 files changed, 248 insertions(+), 2 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
@@ -106,28 +106,42 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b
  CRenderInfo CRendererAML::GetRenderInfo()
  {
    CRenderInfo info;
-@@ -0,6 +0,8 @@
-       {
-         m_releasedToken = amli->m_metadataToken;
-         m_releasedMeta = amli->m_metadata;
-+        if (m_capture)
-+          m_capture->SetPresented();
-       }
-       if (setVideoRect)
-         amli->m_amlCodec->SetVideoRect(m_sourceRect, m_destRect);
-@@ -0,6 +0,12 @@
+@@ -0,9 +0,11 @@
+     {
+       m_releasedToken = amli->m_metadataToken;
+       m_releasedMeta = amli->m_metadata;
++      if (m_capture)
++        m_capture->SetPresented();
+     }
+     if (setVideoRect)
+-      amli->m_amlCodec->SetVideoRect(m_sourceRect, m_destRect);
++      PlaceVideo(*amli->m_amlCodec);
+     m_prevCodec = amli->m_amlCodec;
+     std::shared_ptr<CAMLCodec> codec = std::move(amli->m_amlCodec); //Mark frame as processed
+     return codec;
+@@ -0,6 +0,13 @@
+   return nullptr;
+ }
+ 
++void CRendererAML::PlaceVideo(CAMLCodec& codec)
++{
++  codec.SetVideoRect(m_sourceRect, m_destRect);
++  if (m_capture)
++    m_capture->SetVideoRect(m_destRect);
++}
++
+ void CRendererAML::RenderUpdate(int index, int index2, bool clear, unsigned int flags, unsigned int alpha)
  {
    ManageRenderArea();
+@@ -0,7 +0,7 @@
+       codec.swap(m_pendingGeometry);
+     }
+     if (codec && codec->IsOpen())
+-      codec->SetVideoRect(m_sourceRect, m_destRect);
++      PlaceVideo(*codec);
+     return;
+   }
  
-+  if (m_capture && m_destRect != m_captureRect)
-+  {
-+    m_capture->SetVideoRect(m_destRect);
-+    m_captureRect = m_destRect;
-+  }
-+
-   if (m_vsyncPresent)
-   {
-     std::shared_ptr<CAMLCodec> codec;
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h
@@ -148,12 +162,19 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.h b/x
    virtual bool StartVsyncPresent() override;
    virtual void StopVsyncPresent() override;
    virtual bool WaitVsync() override;
-@@ -0,4 +0,6 @@
+@@ -0,6 +0,7 @@
+   void Reset();
+   std::shared_ptr<CAMLCodec> QueueFrame(int index, bool setVideoRect, bool* drop = nullptr);
+   void PublishReleasedFrame();
++  void PlaceVideo(CAMLCodec& codec);
+ 
+   static const int m_numRenderBuffers = NUM_BUFFERS;
+ 
+@@ -0,4 +0,5 @@
    //! Frame last released to amvideo, whose metadata goes out when the frame is shown
    uint32_t m_releasedToken{0};
    std::shared_ptr<const AMLFrameMetadata> m_releasedMeta;
 +  std::shared_ptr<CAMLCapture> m_capture;
-+  CRect m_captureRect;
  };
 diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 --- a/xbmc/utils/AMLCapture.cpp
@@ -184,7 +205,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  
  // amdv dv_mode and dv_ll_policy values (dolby_vision.h, amdv.h)
  enum class DvMode
-@@ -0,6 +0,85 @@
+@@ -0,6 +0,84 @@
    return source.titlePeak > 0 ? source.titlePeak : fallback;
  }
  
@@ -201,7 +222,6 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +  streamHeight = size(height, crop.Height(), streamHeight);
 +}
 +
-+// width x height sRGB pixels
 +void DescribeSdr(int width, int height, CaptureResult& result)
 +{
 +  result.width = static_cast<unsigned int>(width);
@@ -300,8 +320,8 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  {
    if (m_stream)
 @@ -0,3 +0,38 @@
-   }
-   return color;
+   stream->Queue(index);
+   return ok;
  }
 +
 +AMLCaptureImage CAMLCapture::Crop(const AMLCaptureImage& image, const CRect& rect)

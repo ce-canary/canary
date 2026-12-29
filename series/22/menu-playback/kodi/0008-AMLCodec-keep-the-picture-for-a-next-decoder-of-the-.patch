@@ -461,7 +461,7 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/Vide
      OUTPUT_HDR,
    };
 @@ -0,6 +0,7 @@
-   bool             m_drain = false;
+   bool             m_inputEndSent{false};
    bool             m_setUp{false};
    uint64_t         m_holdGen{0};
 +  std::atomic<bool> m_keptPicture{false};

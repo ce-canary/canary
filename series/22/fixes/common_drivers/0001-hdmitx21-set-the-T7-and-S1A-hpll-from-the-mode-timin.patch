@@ -9,11 +9,11 @@ keeps the clock of the previous mode. 1080p100 set from 1080p60 runs at
 or 30ms late. The row of 640x480p60 gives 59.94Hz for 60Hz.
 ---
  drivers/media/vout/hdmitx21/hw/common.h       |   8 +-
- drivers/media/vout/hdmitx21/hw/hw_clk.c       | 454 ++--------------
+ drivers/media/vout/hdmitx21/hw/hw_clk.c       | 463 ++--------------
  drivers/media/vout/hdmitx21/hw/hw_s1a.c       | 510 +-----------------
- drivers/media/vout/hdmitx21/hw/hw_t7.c        | 285 +---------
+ drivers/media/vout/hdmitx21/hw/hw_t7.c        | 321 +----------
  .../media/vout/hdmitx_common/hdmitx_mode.h    |   1 +
- 5 files changed, 105 insertions(+), 1153 deletions(-)
+ 5 files changed, 105 insertions(+), 1198 deletions(-)
 
 diff --git a/drivers/media/vout/hdmitx21/hw/common.h b/drivers/media/vout/hdmitx21/hw/common.h
 --- a/drivers/media/vout/hdmitx21/hw/common.h
@@ -78,7 +78,7 @@ diff --git a/drivers/media/vout/hdmitx21/hw/hw_clk.c b/drivers/media/vout/hdmitx
  		break;
  #endif
  	default:
-@@ -0,327 +0,6 @@
+@@ -0,336 +0,6 @@
  	hd21_set_reg_bits(CLKCTRL_VID_CLK0_CTRL2, 1, 5, 1);
  }
  
@@ -210,6 +210,9 @@ diff --git a/drivers/media/vout/hdmitx21/hw/hw_clk.c b/drivers/media/vout/hdmitx
 -	{{HDMIV_1920x1200p60hz,
 -	  HDMI_VIC_END},
 -		3865000, 2, 1, 1, VID_PLL_DIV_5, 2, 1, 1, 1, 1},
+-	{{HDMIV_1920x1200p60hz_rb,
+-	  HDMI_VIC_END},
+-		3080000, 2, 1, 2, VID_PLL_DIV_5, 1, 1, 1, 1, 1},
 -	{{HDMIV_2160x1200p90hz,
 -	  HDMI_VIC_END},
 -		5371100, 1, 2, 2, VID_PLL_DIV_5, 1, 1, 1, 1, 1},
@@ -299,6 +302,9 @@ diff --git a/drivers/media/vout/hdmitx21/hw/hw_clk.c b/drivers/media/vout/hdmitx
 -	{{HDMI_1_640x480p60_4x3,
 -	  HDMI_VIC_END},
 -		5035000, 4, 4, 2, VID_PLL_DIV_6p25, 1, 1, 1, 1, 1},
+-	{{HDMIV_1920x1200p60hz_rb,
+-	  HDMI_VIC_END},
+-		3850000, 2, 1, 2, VID_PLL_DIV_6p25, 1, 1, 1, 1, 1},
 -	{{HDMI_VIC_FAKE,
 -	  HDMI_VIC_END},
 -		3450000, 1, 2, 2, VID_PLL_DIV_5, 1, 1, 1, 1, 1},
@@ -376,6 +382,9 @@ diff --git a/drivers/media/vout/hdmitx21/hw/hw_clk.c b/drivers/media/vout/hdmitx
 -	{{HDMI_1_640x480p60_4x3,
 -	  HDMI_VIC_END},
 -		3021000, 2, 4, 2, VID_PLL_DIV_7p5, 1, 1, 1, 1, 1},
+-	{{HDMIV_1920x1200p60hz_rb,
+-	  HDMI_VIC_END},
+-		4620000, 2, 1, 2, VID_PLL_DIV_7p5, 1, 1, 1, 1, 1},
 -	{{HDMI_VIC_FAKE,
 -	  HDMI_VIC_END},
 -		3450000, 1, 2, 2, VID_PLL_DIV_5, 1, 1, 1, 1, 1},
@@ -515,7 +524,7 @@ diff --git a/drivers/media/vout/hdmitx21/hw/hw_clk.c b/drivers/media/vout/hdmitx
 +		HDMITX_ERROR("no hpll vco for VIC = %d cs %d cd %d\n", vic, cs, cd);
 +		return;
 +	}
-+	if (frac_rate)
++	if (frac_rate && hdmitx_mode_have_alternate_clock(timing))
 +		vco = DIV_ROUND_CLOSEST_ULL(vco * 1000, 1001);
 +
 +	tmp_clk.hpll_clk_out = div_u64(vco, 1000);
@@ -1156,7 +1165,7 @@ diff --git a/drivers/media/vout/hdmitx21/hw/hw_t7.c b/drivers/media/vout/hdmitx2
  	}
  	hd21_write_reg(ANACTRL_HDMIPLL_CTRL5, 0x3927200a);
  	hd21_write_reg(ANACTRL_HDMIPLL_CTRL6, 0x56540000);
-@@ -0,243 +0,36 @@
+@@ -0,279 +0,36 @@
  	return ret; /* return hpll locked status */
  }
  
@@ -1239,6 +1248,18 @@ diff --git a/drivers/media/vout/hdmitx21/hw/hw_t7.c b/drivers/media/vout/hdmitx2
 -		WAIT_FOR_PLL_LOCKED(ANACTRL_HDMIPLL_CTRL0);
 -		HDMITX_INFO("HPLL: 0x%x\n", hd21_read_reg(ANACTRL_HDMIPLL_CTRL0));
 -		break;
+-	case 4620000:
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL0, 0x3b0004c0);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL1, 0x00010000);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL2, 0x00000000);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL3, 0x6a685c00);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL4, 0x43231290);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL5, 0x2927200a);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL6, 0x56540028);
+-		hd21_set_reg_bits(ANACTRL_HDMIPLL_CTRL0, 0x0, 29, 1);
+-		WAIT_FOR_PLL_LOCKED(ANACTRL_HDMIPLL_CTRL0);
+-		HDMITX_INFO("HPLL: 0x%x\n", hd21_read_reg(ANACTRL_HDMIPLL_CTRL0));
+-		break;
 -	case 4455000:
 -		hd21_write_reg(ANACTRL_HDMIPLL_CTRL0, 0x3b0004b9);
 -		if (frac_rate)
@@ -1305,6 +1326,18 @@ diff --git a/drivers/media/vout/hdmitx21/hw/hw_t7.c b/drivers/media/vout/hdmitx2
 -		WAIT_FOR_PLL_LOCKED(ANACTRL_HDMIPLL_CTRL0);
 -		HDMITX_INFO("HPLL: 0x%x\n", hd21_read_reg(ANACTRL_HDMIPLL_CTRL0));
 -		break;
+-	case 3850000:
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL0, 0x3b0004a0);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL1, 0x0000d555);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL2, 0x00000000);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL3, 0x6a685c00);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL4, 0x43231290);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL5, 0x2927200a);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL6, 0x56540028);
+-		hd21_set_reg_bits(ANACTRL_HDMIPLL_CTRL0, 0x0, 29, 1);
+-		WAIT_FOR_PLL_LOCKED(ANACTRL_HDMIPLL_CTRL0);
+-		HDMITX_INFO("HPLL: 0x%x\n", hd21_read_reg(ANACTRL_HDMIPLL_CTRL0));
+-		break;
 -	case 3712500:
 -		hd21_write_reg(ANACTRL_HDMIPLL_CTRL0, 0x3b00049a);
 -		if (frac_rate)
@@ -1320,8 +1353,8 @@ diff --git a/drivers/media/vout/hdmitx21/hw/hw_t7.c b/drivers/media/vout/hdmitx2
 +	hd21_write_reg(ANACTRL_HDMIPLL_CTRL0, 0x3b000400 | m);
 +	hd21_write_reg(ANACTRL_HDMIPLL_CTRL1, frac);
 +	hd21_write_reg(ANACTRL_HDMIPLL_CTRL2, 0x00000000);
-+	/* 3.7125GHz and 4.455GHz to 5.04GHz have their own analog setting */
-+	if (m == 0x9a || (m >= 0xb9 && m <= 0xd2)) {
++	/* 3.7125GHz to 3.85GHz and 4.455GHz to 5.04GHz have their own analog setting */
++	if ((m >= 0x9a && m <= 0xa0) || (m >= 0xb9 && m <= 0xd2)) {
  		hd21_write_reg(ANACTRL_HDMIPLL_CTRL3, 0x6a685c00);
  		hd21_write_reg(ANACTRL_HDMIPLL_CTRL4, 0x43231290);
  		hd21_write_reg(ANACTRL_HDMIPLL_CTRL5, 0x2927200a);
@@ -1372,6 +1405,18 @@ diff --git a/drivers/media/vout/hdmitx21/hw/hw_t7.c b/drivers/media/vout/hdmitx2
 -	case 3197500:
 -		hd21_write_reg(ANACTRL_HDMIPLL_CTRL0, 0x3b000485);
 -		hd21_write_reg(ANACTRL_HDMIPLL_CTRL1, 0x00007555);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL2, 0x00000000);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL3, 0x4a691c00);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL4, 0x33771290);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL5, 0x3927000a);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL6, 0x50540000);
+-		hd21_set_reg_bits(ANACTRL_HDMIPLL_CTRL0, 0x0, 29, 1);
+-		WAIT_FOR_PLL_LOCKED(ANACTRL_HDMIPLL_CTRL0);
+-		HDMITX_INFO("HPLL: 0x%x\n", hd21_read_reg(ANACTRL_HDMIPLL_CTRL0));
+-		break;
+-	case 3080000:
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL0, 0x3b000480);
+-		hd21_write_reg(ANACTRL_HDMIPLL_CTRL1, 0x0000aaab);
 -		hd21_write_reg(ANACTRL_HDMIPLL_CTRL2, 0x00000000);
 -		hd21_write_reg(ANACTRL_HDMIPLL_CTRL3, 0x4a691c00);
 -		hd21_write_reg(ANACTRL_HDMIPLL_CTRL4, 0x33771290);

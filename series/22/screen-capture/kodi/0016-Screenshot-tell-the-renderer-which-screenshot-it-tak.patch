@@ -9,8 +9,8 @@ continuous capture.
 ---
  xbmc/application/Application.cpp      |  1 +
  xbmc/rendering/capture/CaptureTypes.h | 10 ++++++++++
- xbmc/utils/Screenshot.cpp             |  2 ++
- 3 files changed, 13 insertions(+)
+ xbmc/utils/Screenshot.cpp             |  3 +++
+ 3 files changed, 14 insertions(+)
 
 diff --git a/xbmc/application/Application.cpp b/xbmc/application/Application.cpp
 --- a/xbmc/application/Application.cpp
@@ -76,3 +76,11 @@ diff --git a/xbmc/utils/Screenshot.cpp b/xbmc/utils/Screenshot.cpp
  
    // Submitted before any filesystem work so the readback grabs the current frame;
    // the folder dialog (when the path is unset), naming, and write all run in the
+@@ -0,6 +0,7 @@
+   CaptureSpec spec;
+   spec.content = CaptureContent::BOTH;
+   spec.format = CaptureFormat::NATIVE;
++  spec.screenshot = CaptureScreenshot::STANDARD;
+   auto handle = captureService->Submit(
+       spec,
+       [composite](const CaptureResult& result)

@@ -6,32 +6,25 @@ Subject: [PATCH] AMLCapture: hand standard screenshots over as RGB24
 A standard screenshot was handed over as BGRA or RGBA, which the encoder
 converted to RGB24 in a second frame before compressing it.
 ---
- xbmc/utils/AMLCapture.cpp        | 59 ++++++++++++++++++++++++--------
+ xbmc/utils/AMLCapture.cpp        | 52 ++++++++++++++++++++++++++------
  xbmc/utils/AMLCapture.h          |  4 +--
- xbmc/utils/AMLCaptureConvert.cpp | 24 +++++++------
+ xbmc/utils/AMLCaptureConvert.cpp | 24 +++++++++------
  xbmc/utils/AMLCaptureConvert.h   |  5 +--
  xbmc/utils/Screenshot.cpp        |  2 ++
- 5 files changed, 66 insertions(+), 28 deletions(-)
+ 5 files changed, 63 insertions(+), 24 deletions(-)
 
 diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 --- a/xbmc/utils/AMLCapture.cpp
 +++ b/xbmc/utils/AMLCapture.cpp
-@@ -0,12 +0,12 @@
- }
- 
- // width x height sRGB pixels
--void DescribeSdr(int width, int height, CaptureResult& result)
-+void DescribeSdr(int width, int height, bool rgb, CaptureResult& result)
+@@ -0,7 +0,7 @@
  {
    result.width = static_cast<unsigned int>(width);
    result.height = static_cast<unsigned int>(height);
 -  result.stride = width * 4;
--  result.format = AV_PIX_FMT_BGRA;
-+  result.stride = width * (rgb ? 3 : 4);
-+  result.format = rgb ? AV_PIX_FMT_RGB24 : AV_PIX_FMT_BGRA;
++  result.stride = width * (format == AV_PIX_FMT_RGB24 ? 3 : 4);
+   result.format = format;
    result.color.primaries = AVCOL_PRI_BT709;
    result.color.transfer = AVCOL_TRC_IEC61966_2_1;
-   result.color.range = AVCOL_RANGE_JPEG;
 @@ -0,10 +0,14 @@
      if (!session)
        return nullptr;
@@ -65,9 +58,9 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +  }
 +}
 +
- // a normalized coordinate in pixels
  int Edge(float v, int pixels)
  {
+   return std::clamp(static_cast<int>(std::lround(v * pixels)), 0, pixels);
 @@ -0,6 +0,8 @@
          m_gui.stride);
      const auto guiRow = [&overlay](int y)
@@ -85,7 +78,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
        const AMLCaptureImage image = convert.GetCompositeImage(width, height);
        uint16_t* composite = reinterpret_cast<uint16_t*>(image.data[0]);
  
-@@ -0,15 +0,29 @@
+@@ -0,15 +0,28 @@
          }
        }
  
@@ -106,7 +99,6 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +
 +      if (rgb)
 +      {
-+        // RGBA repacked to RGB in place
 +        const uint8_t* in = m_buffer.get();
 +        uint8_t* out = m_buffer.get();
 +        for (int i = 0; i < pixels; i++, in += 4, out += 3)
@@ -118,38 +110,27 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
        return true;
      };
  
-@@ -0,7 +0,7 @@
+@@ -0,7 +0,9 @@
    auto lease = spec.continuous ? Lease(AMLCaptureInput::VIDEO, width, height) : Lease();
    result.pixels =
        std::make_shared<CAMLVideoPixels>(weak_from_this(), std::move(lease), spec, width, height);
--  DescribeSdr(spec.width, spec.height, result);
-+  DescribeSdr(spec.width, spec.height, spec.shot == CaptureScreenshot::STANDARD, result);
+-  DescribeSdr(spec.width, spec.height, AV_PIX_FMT_BGRA, result);
++  DescribeSdr(spec.width, spec.height,
++              spec.shot == CaptureScreenshot::STANDARD ? AV_PIX_FMT_RGB24 : AV_PIX_FMT_BGRA,
++              result);
    result.content = CaptureContent::VIDEO;
  }
  
-@@ -0,10 +0,11 @@
-   // the GUI composite peak is PQ-normalized luminance
-   coding.whiteNits = winSystem->GetGuiCompositePeak() * PQ_PEAK_NITS;
+@@ -0,7 +0,8 @@
  
-+  const bool rgb = result.screenshot == CaptureScreenshot::STANDARD;
    result.pixels = std::make_shared<CAMLCompositePixels>(weak_from_this(), Lease(), result, coding,
                                                          GetVisibleRect());
--  result.stride = static_cast<int>(result.width) * 4;
--  result.format = AV_PIX_FMT_RGBA;
-+  result.stride = static_cast<int>(result.width) * (rgb ? 3 : 4);
-+  result.format = rgb ? AV_PIX_FMT_RGB24 : AV_PIX_FMT_RGBA;
-   result.color.primaries = AVCOL_PRI_BT709;
-   result.color.transfer = AVCOL_TRC_IEC61966_2_1;
-   result.color.range = AVCOL_RANGE_JPEG;
-@@ -0,7 +0,7 @@
-   auto lease = session->Lease(AMLCaptureInput::SCREEN, streamWidth, streamHeight);
-   result.pixels = std::make_shared<CAMLLivePixels>(session, std::move(lease), width, height,
-                                                    streamWidth, streamHeight);
--  DescribeSdr(width, height, result);
-+  DescribeSdr(width, height, false, result);
-   result.content = CaptureContent::COMPOSITE;
-   result.live = true;
+-  DescribeSdr(static_cast<int>(result.width), static_cast<int>(result.height), AV_PIX_FMT_RGBA,
++  DescribeSdr(static_cast<int>(result.width), static_cast<int>(result.height),
++              result.screenshot == CaptureScreenshot::STANDARD ? AV_PIX_FMT_RGB24 : AV_PIX_FMT_RGBA,
+               result);
  }
+ 
 diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
 --- a/xbmc/utils/AMLCapture.h
 +++ b/xbmc/utils/AMLCapture.h
@@ -171,7 +152,7 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 --- a/xbmc/utils/AMLCaptureConvert.cpp
 +++ b/xbmc/utils/AMLCaptureConvert.cpp
 @@ -0,19 +0,20 @@
-   return static_cast<uint16_t>(v * 65535 + 0.5f);
+   return static_cast<uint8_t>(v * 255 + 0.5f);
  }
  
 -// a row of planes to opaque 8-bit pixels, red at R and blue at B

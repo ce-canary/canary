@@ -21,8 +21,8 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    int Schedule(uint32_t inputs);
 +  //! a failure loses a running stream
    bool Queue(unsigned int index);
-   //! `input` is the AMLCaptureInput of the frame, -1 for one the stream lacks; `entries` and
-   //! `generation` the length and the wrapping count of the turns vdin filled it under
+   Wake Poll(AMLCaptureInput input, int timeoutMs) const;
+ 
 @@ -0,6 +0,7 @@
    float m_framePeriodMs{0.0f};
    bool m_streaming{false};
@@ -51,7 +51,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +  return false;
  }
  
- bool CAMLCapture::CStream::Dequeue(unsigned int& index,
+ CAMLCapture::CStream::Wake CAMLCapture::CStream::Poll(AMLCaptureInput input, int timeoutMs) const
 @@ -0,6 +0,8 @@
      ret = poll(fds, 3, timeoutMs);
    while (ret < 0 && errno == EINTR);

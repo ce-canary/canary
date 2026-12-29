@@ -9,23 +9,22 @@ blank frames of a muted output. Over a second of that made the
 ambilight feeder drop its source. With the vdin change, a blank input
 raises a source change event and reports no signal.
 ---
- xbmc/utils/AMLCapture.cpp | 169 ++++++++++++++++++++++++++++----------
- xbmc/utils/AMLCapture.h   |  35 +++++---
- 2 files changed, 149 insertions(+), 55 deletions(-)
+ xbmc/utils/AMLCapture.cpp | 208 ++++++++++++++++++++++++++++----------
+ xbmc/utils/AMLCapture.h   |  39 ++++---
+ 2 files changed, 179 insertions(+), 68 deletions(-)
 
 diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 --- a/xbmc/utils/AMLCapture.cpp
 +++ b/xbmc/utils/AMLCapture.cpp
-@@ -0,12 +0,16 @@
+@@ -0,11 +0,15 @@
        streamHeight = m_streamHeight;
      }
  
--    const bool ok =
-+    const AMLCaptureRead read =
-         m_session->Read(AMLCaptureInput::SCREEN, streamWidth, streamHeight,
-                         [&dst](const AMLCaptureFrame& frame, CAMLCaptureConvert& convert) {
-                           return convert.Convert(frame.image, frame.color, AMLCaptureCoding(), dst);
-                         });
+-    const bool ok = m_session->Read(
++    const AMLCaptureRead read = m_session->Read(
+         AMLCaptureInput::SCREEN, streamWidth, streamHeight,
+         [&dst](const AMLCaptureFrame& frame, CAMLCaptureConvert& convert)
+         { return convert.Convert(frame.image, frame.color, AMLCaptureCoding(), dst); });
 -    return ok ? m_buffer.get() : nullptr;
 +    m_read = m_read || read == AMLCaptureRead::FRAME;
 +    // while the screen shows no picture, the last one stands
@@ -52,6 +51,24 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    };
  
    enum class Growth
+@@ -0,7 +0,8 @@
+   };
+ 
+   //! A stream of the inputs of `device` in `inputs`, which vdin captures in turn, one per frame;
+-  //! with `turns` it takes turns even for one input. `refusal` tells why vdin refused it.
++  //! with `turns` it takes turns even for one input. It calls `closed` as SetClosed says, also
++  //! when the open fails. `refusal` tells why vdin refused it.
+   static std::shared_ptr<CStream> Open(const AMLCaptureDevice& device,
+                                        uint32_t inputs,
+                                        uint32_t pixelFormat,
+@@ -0,6 +0,7 @@
+                                        int height,
+                                        bool turns,
+                                        int logLevel,
++                                       std::function<void()> closed,
+                                        Refusal& refusal);
+   ~CStream();
+ 
 @@ -0,6 +0,7 @@
  
    //! the turns of `inputs` at width x height to vdin; 0, else the errno
@@ -59,7 +76,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +  void Subscribe(uint32_t inputs);
    //! under m_bufferLock once the stream runs; a failure loses a running stream
    bool Queue(unsigned int index);
-   //! `input` is the AMLCaptureInput of the frame, -1 for one the stream lacks; `entries` and
+   //! under m_bufferLock: parks the frames vdin finished and queues the stale ones again
 @@ -0,6 +0,10 @@
    std::vector<std::chrono::steady_clock::time_point> m_stamps;
    std::vector<int> m_entryCounts;
@@ -68,9 +85,21 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +  //! source changes read so far
 +  std::array<bool, 2> m_noSignal{};
 +  std::array<uint32_t, 2> m_signalChanges{};
-   //! the SetInputs callbacks still waiting for a frame of the new turns
-   std::vector<std::function<void()>> m_settled;
-   //! the turns generation of the newest dequeued frame, and of it at the latest leaving change
+ };
+ 
+ std::shared_ptr<CAMLCapture::CStream> CAMLCapture::CStream::Open(const AMLCaptureDevice& device,
+@@ -0,9 +0,11 @@
+                                                                  int height,
+                                                                  bool turns,
+                                                                  int logLevel,
++                                                                 std::function<void()> closed,
+                                                                  Refusal& refusal)
+ {
+   auto stream = std::make_shared<CStream>();
++  stream->SetClosed(std::move(closed));
+   stream->m_inputs = inputs;
+   stream->m_ports = device.inputs;
+   int index = -1;
 @@ -0,6 +0,7 @@
      if (!stream->Queue(i))
        return {};
@@ -119,7 +148,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    int ret = -1;
    do
      ret = poll(fds, 3, timeoutMs);
-@@ -0,7 +0,9 @@
+@@ -0,21 +0,42 @@
      return Wake::STOPPED;
    if (fds[0].revents & POLLERR)
      return Wake::LOST;
@@ -130,13 +159,10 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  }
  
  void CAMLCapture::CStream::Drain()
-@@ -0,9 +0,29 @@
-   int generation = 0;
-   Layout layout;
-   std::chrono::steady_clock::time_point stamp;
+ {
 +  v4l2_event event{};
    // a DQBUF on an empty queue logs in the driver, so every one waits for poll
--  while (Poll(-1, 0) == Wake::FRAME && Dequeue(next, tag, entries, generation, layout, stamp))
+-  while (Poll(-1, 0) == Wake::FRAME)
 +  for (;;)
    {
 +    const Wake wake = Poll(-1, 0);
@@ -156,11 +182,18 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +      }
 +      continue;
 +    }
-+    if (wake != Wake::FRAME || !Dequeue(next, tag, entries, generation, layout, stamp))
-+      break;
-     m_generation = generation;
-     if (tag < 0)
-     {
++
+     v4l2_plane plane{};
+     v4l2_buffer buffer{};
+     buffer.type = BUFFER_TYPE;
+     buffer.memory = m_memory;
+     buffer.m.planes = &plane;
+     buffer.length = 1;
+-    if (ioctl(m_fd, VIDIOC_DQBUF, &buffer) < 0)
++    if (wake != Wake::FRAME || ioctl(m_fd, VIDIOC_DQBUF, &buffer) < 0)
+       break;
+ 
+     const unsigned int index = buffer.index;
 @@ -0,21 +0,31 @@
  CAMLCapture::CStream::Wake CAMLCapture::CStream::Wait(
      AMLCaptureInput input, int width, int height, int timeoutMs, unsigned int& index)
@@ -205,6 +238,41 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  }
  
  void CAMLCapture::Configure(const AMLCaptureSource& source)
+@@ -0,20 +0,24 @@
+     m_closing++;
+     m_streamsChanged.notify_all();
+     // a reader may still convert from it, so the node closes with its last holder
+-    stream->SetClosed(
+-        [weak = weak_from_this()]
+-        {
+-          if (const auto session = weak.lock())
+-          {
+-            std::lock_guard lock(session->m_lock);
+-            session->m_closing--;
+-            session->m_streamsChanged.notify_all();
+-          }
+-        });
++    stream->SetClosed(CountClosed());
+   }
+   return std::move(stream);
+ }
+ 
++std::function<void()> CAMLCapture::CountClosed()
++{
++  return [weak = weak_from_this()]
++  {
++    if (const auto session = weak.lock())
++    {
++      std::lock_guard lock(session->m_lock);
++      session->m_closing--;
++      session->m_streamsChanged.notify_all();
++    }
++  };
++}
++
+ void CAMLCapture::Close(const std::shared_ptr<CStream>& stream)
+ {
+   if (stream)
 @@ -0,22 +0,29 @@
    return input == AMLCaptureInput::SCREEN || IsPresented();
  }
@@ -302,12 +370,12 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    Engine& node = m_engines[engine];
    const AMLCaptureDevice& device = FindDevices()[engine];
 @@ -0,6 +0,7 @@
-   bool leaving = false;
+   bool update = false;
    bool turns = false;
    bool served = false;
 +  uint32_t epoch = 0;
    std::shared_ptr<CStream> stream;
-   std::vector<std::shared_ptr<CStream>> stale;
+   std::shared_ptr<CStream> stale;
    AMLCaptureSource source;
 @@ -0,6 +0,7 @@
      std::lock_guard lock(m_lock);
@@ -315,8 +383,8 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
        return Unreadable(logCause);
 +    epoch = m_displayEpoch;
      const std::vector<Plan> plans = Place();
-     // on a node without turns, or with an input it refused, each reader runs its own input, at
-     // the size its consumers read
+     if (!shot)
+     {
 @@ -0,7 +0,7 @@
        if (FindConsumer(input, width, height)->engine != static_cast<int>(engine))
        {
@@ -325,16 +393,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +        return AMLCaptureRead::ENDED;
        }
        served = node.stream && node.stream->Serves(input, width, height);
-       const Plan plan = wanted(engine, input);
-@@ -0,7 +0,7 @@
-             consumer.engine = -1;
-         }
-         refused = true;
--        return false;
-+        return AMLCaptureRead::ENDED;
-       }
-     }
-     turns = !shot && !node.unscheduled;
+       Plan plan = plans[engine];
 @@ -0,14 +0,13 @@
      if (growth != CStream::Growth::GROWING)
      {
@@ -348,18 +407,33 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    if (!stream || update)
    {
 -    uint32_t epoch = 0;
-     uint32_t changes = 0;
-     bool settling = false;
      {
-@@ -0,7 +0,7 @@
-         if (leaving)
-           m_settling--;
+       std::unique_lock lock(m_lock);
+       // the stream a reader updates holds m_closing up once taken, until the reader lets it go
+@@ -0,11 +0,13 @@
+       if (update && node.stream != stream)
+       {
          refused = true;
 -        return false;
 +        return AMLCaptureRead::ENDED;
        }
        if (!CanRead(input))
-       {
+         return Unreadable(logCause);
+       epoch = m_displayEpoch;
++      if (!update)
++        m_closing++;
+     }
+ 
+     CStream::Refusal refusal = CStream::Refusal::NONE;
+@@ -0,7 +0,7 @@
+       const unsigned int buffers =
+           shot ? SHOT_BUFFERS : BUFFERS_PER_INPUT * carried + STREAM_BUFFERS;
+       stream = CStream::Open(device, inputs, pixelFormat, buffers, width, height, turns, logLevel,
+-                             refusal);
++                             CountClosed(), refusal);
+       started = stream != nullptr;
+     }
+     const bool busy = refusal == CStream::Refusal::OWNED || refusal == CStream::Refusal::BUSY;
 @@ -0,7 +0,7 @@
      if (update && node.stream != stream)
      {
@@ -369,17 +443,14 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
      }
      if (started)
        stream->SetReadSize(width, height);
-@@ -0,22 +0,23 @@
-       for (const auto& old : stale)
-         Close(old);
+@@ -0,20 +0,27 @@
+       lock.unlock();
+       Close(stale);
        refused = true;
 -      return false;
 +      return AMLCaptureRead::ENDED;
      }
-     if (update && !started && (refused || !(stream->GetInputs() & Bit(input))))
--      return false;
-+      return AMLCaptureRead::ENDED;
-     if (!stream)
+     if (!started)
 -      return false;
 +      return AMLCaptureRead::ENDED;
      // a stream opened across a mode set still holds the old mode
@@ -392,28 +463,33 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
      }
      if (!CanRead(input))
        return Unreadable(logCause);
-     node.stream = stream;
+-    node.stream = stream;
++    if (!update)
++    {
++      node.stream = stream;
++      stream->SetClosed({});
++      m_closing--;
++      m_streamsChanged.notify_all();
++    }
 +    m_framePeriodMs = stream->GetFramePeriodMs();
-     m_streamChanges++;
    }
    if (!shot && open.owns_lock())
-@@ -0,7 +0,13 @@
-     frame.image = stream->Image(index);
-     const bool ok = use(*stream, index, frame);
-     stream->Return(index);
--    return ok;
-+    return ok ? AMLCaptureRead::FRAME : AMLCaptureRead::ENDED;
-+  }
+     open.unlock();
+@@ -0,6 +0,12 @@
+   const CStream::Wake wake = stream->Take(input, readWidth, readHeight, index)
+                                  ? CStream::Wake::FRAME
+                                  : stream->Wait(input, readWidth, readHeight, waitMs, index);
 +  if (wake == CStream::Wake::NO_SIGNAL)
 +  {
 +    if (logCause)
 +      CLog::Log(LOGDEBUG, "CAMLCapture::{}: no signal on the input", __FUNCTION__);
 +    return AMLCaptureRead::NO_PICTURE;
-   }
++  }
    // vdin stopped the stream without the reader, so the next read opens a new one
    if (wake == CStream::Wake::LOST)
+   {
 @@ -0,9 +0,9 @@
-       Close(old);
+     Close(stale);
      CLog::Log(LOGWARNING, "CAMLCapture::{}: vdin stopped the stream on {}", __FUNCTION__,
                device.path);
 -    return false;
@@ -424,7 +500,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    if (wake == CStream::Wake::TIMEOUT)
    {
      std::lock_guard lock(m_lock);
-@@ -0,12 +0,17 @@
+@@ -0,14 +0,19 @@
        if (logCause)
          CLog::Log(LOGWARNING, "CAMLCapture::{}: no frame in {} ms, stream kept open", __FUNCTION__,
                    waitMs);
@@ -432,18 +508,29 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +      return AMLCaptureRead::ENDED;
      }
    }
-+  {
-+    std::lock_guard lock(m_lock);
-+    if (epoch != m_displayEpoch)
-+      return AMLCaptureRead::NO_PICTURE;
-+  }
-   if (logCause)
-     CLog::Log(LOGWARNING, "CAMLCapture::{}: stream stopped", __FUNCTION__);
--  return false;
-+  return AMLCaptureRead::ENDED;
+   if (wake != CStream::Wake::FRAME)
+   {
++    {
++      std::lock_guard lock(m_lock);
++      if (epoch != m_displayEpoch)
++        return AMLCaptureRead::NO_PICTURE;
++    }
+     if (logCause)
+       CLog::Log(LOGWARNING, "CAMLCapture::{}: stream stopped", __FUNCTION__);
+-    return false;
++    return AMLCaptureRead::ENDED;
+   }
+ 
+   AMLCaptureFrame frame;
+@@ -0,7 +0,7 @@
+   frame.image = stream->Image(index);
+   const bool ok = use(*stream, index, frame);
+   stream->Return(index);
+-  return ok;
++  return ok ? AMLCaptureRead::FRAME : AMLCaptureRead::ENDED;
  }
  
- void CAMLCapture::UpdateStatics(AMLFrameMetadataPtr meta)
+ AMLCaptureImage CAMLCapture::Crop(const AMLCaptureImage& image, const CRect& rect)
 diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
 --- a/xbmc/utils/AMLCapture.h
 +++ b/xbmc/utils/AMLCapture.h
@@ -471,7 +558,7 @@ diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
    //! Consumer thread: copy out a frame of a one-shot 10-bit video stream of the size asked for;
    //! vdin settles what it delivers. The stream closes before this returns; a continuous reader
    //! reopens its own.
-@@ -0,19 +0,20 @@
+@@ -0,22 +0,24 @@
    //! while its buffers grow; `use` runs on buffer `index`, which is returned after it. `refused`
    //! tells that a refused open changed the placement, so the reader reads again. With `logCause`,
    //! it logs why it gets no frame
@@ -497,14 +584,25 @@ diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
    bool CanRead(AMLCaptureInput input) const;
 -  //! m_lock must be held; false, after logging why the video cannot be read when `log`
 -  bool Unreadable(bool log) const;
-+  //! m_lock must be held; no picture while the display is lost, else ended, after logging why the
-+  //! video cannot be read when `log`
++  //! m_lock must be held
 +  AMLCaptureRead Unreadable(bool log) const;
    //! takes the stream of `engine` for Close; m_lock must be held, and the caller drops the stream
    //! after it
    std::shared_ptr<CStream> TakeStream(size_t engine);
-@@ -0,7 +0,9 @@
-   std::condition_variable m_closed;
++  //! the close callback that ends a stream's count in m_closing
++  std::function<void()> CountClosed();
+   void Close(const std::shared_ptr<CStream>& stream);
+   //! m_lock must be held
+   std::vector<Consumer>::iterator FindConsumer(AMLCaptureInput input, int width, int height);
+@@ -0,12 +0,15 @@
+ 
+   std::mutex m_lock;
+   std::vector<Engine> m_engines;
+-  //! taken streams not gone yet, which hold their node and write-back channels until then
++  //! streams that hold their node and the line width all captures share without being an
++  //! engine's: still opening, or taken and not gone yet
+   int m_closing{0};
+   std::condition_variable m_streamsChanged;
    std::vector<Consumer> m_consumers;
    bool m_displayLost{false};
 +  std::condition_variable m_displayReset;

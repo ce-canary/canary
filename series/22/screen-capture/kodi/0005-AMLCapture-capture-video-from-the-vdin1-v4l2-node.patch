@@ -4,19 +4,18 @@ Date: Thu, 22 Oct 2026 18:39:27 -0500
 Subject: [PATCH] AMLCapture: capture video from the vdin1 v4l2 node
 
 Kodi has no reader for the vdin1 V4L2 node, which delivers the video
-layer after the VPP, DV and HDR cores. The decoder's pictures carry no
-HDR statics. Only the frame metadata store holds them. vdin reports its
-limits, stride and stops, and gives no frames while the output is muted.
+layer after the VPP, DV and HDR cores. A picture's HDR statics are in
+its frame metadata. vdin reports its limits, stride and stops, and
+gives no frames while the output is muted.
 ---
  .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp  |  15 +-
  .../VideoPlayer/DVDCodecs/Video/AMLCodec.h    |   2 +
- .../DVDCodecs/Video/AMLFrameMetadata.h        |  32 +
- xbmc/utils/AMLCapture.cpp                     | 797 ++++++++++++++++++
- xbmc/utils/AMLCapture.h                       | 114 +++
- xbmc/utils/AMLCaptureConvert.cpp              | 521 ++++++++++++
- xbmc/utils/AMLCaptureConvert.h                |  95 +++
+ xbmc/utils/AMLCapture.cpp                     | 807 ++++++++++++++++++
+ xbmc/utils/AMLCapture.h                       | 111 +++
+ xbmc/utils/AMLCaptureConvert.cpp              | 485 +++++++++++
+ xbmc/utils/AMLCaptureConvert.h                |  92 ++
  xbmc/utils/CMakeLists.txt                     |   8 +-
- 8 files changed, 1579 insertions(+), 5 deletions(-)
+ 7 files changed, 1515 insertions(+), 5 deletions(-)
  create mode 100644 xbmc/utils/AMLCapture.cpp
  create mode 100644 xbmc/utils/AMLCapture.h
  create mode 100644 xbmc/utils/AMLCaptureConvert.cpp
@@ -68,50 +67,11 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/Vide
    //! Makes this decoder the newest, and the one that takes or ends a held output no decoder
    //! claimed
    void          ClaimHold();
-diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLFrameMetadata.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLFrameMetadata.h
---- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLFrameMetadata.h
-+++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLFrameMetadata.h
-@@ -0,3 +0,35 @@
-       static_cast<uint8_t>(light.MaxFALL >> 8), static_cast<uint8_t>(light.MaxFALL & 0xff)};
-   return Base64::Encode(reinterpret_cast<const char*>(out), sizeof(out));
- }
-+
-+// the title peak in cd/m2 of the latched statics in ffmpeg's order (ff_determine_signal_peak):
-+// MaxCLL, then the mastering display maximum where ff_h2645_sei_to_frame accepts it, else 0
-+inline float AMLGetTitlePeak(const AMLFrameMetadata& meta)
-+{
-+  const std::string cll = Base64::Decode(meta.hdrCll);
-+  if (cll.size() >= 4)
-+  {
-+    const auto* data = reinterpret_cast<const uint8_t*>(cll.data());
-+    const int maxCll = (data[0] << 8) | data[1];
-+    if (maxCll > 0)
-+      return static_cast<float>(maxCll);
-+  }
-+
-+  const std::string mdcv = Base64::Decode(meta.hdrMdcv);
-+  if (mdcv.size() < 24)
-+    return 0.0f;
-+
-+  const auto* data = reinterpret_cast<const uint8_t*>(mdcv.data());
-+  const auto get32 = [data](size_t p)
-+  {
-+    return (static_cast<uint32_t>(data[p]) << 24) | (data[p + 1] << 16) | (data[p + 2] << 8) |
-+           data[p + 3];
-+  };
-+  // in 0.0001 cd/m2
-+  const uint32_t maxLuminance = get32(16);
-+  const uint32_t minLuminance = get32(20);
-+  if (maxLuminance < 50000 || maxLuminance > 100000000 || minLuminance > 50000 ||
-+      minLuminance >= maxLuminance)
-+    return 0.0f;
-+  return static_cast<float>(maxLuminance / 10000);
-+}
 diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 new file mode 100644
 --- /dev/null
 +++ b/xbmc/utils/AMLCapture.cpp
-@@ -0,0 +0,797 @@
+@@ -0,0 +0,807 @@
 +/*
 + *  Copyright (C) 2026 Team CoreELEC
 + *
@@ -131,6 +91,7 @@ new file mode 100644
 +#include "settings/Settings.h"
 +#include "settings/SettingsComponent.h"
 +#include "utils/AMLUtils.h"
++#include "utils/Base64.h"
 +#include "utils/log.h"
 +#include "windowing/GraphicContext.h"
 +#include "windowing/amlogic/WinSystemAmlogic.h"
@@ -161,7 +122,8 @@ new file mode 100644
 +constexpr int FRAME_WAIT_PERIODS = 10;
 +// vdin1 writes one, holds the last, the reader holds one and one stays free
 +constexpr unsigned int CAPTURE_BUFFERS = 4;
-+// DV player-led, dv2hdr and sdr2hdr frames are already display-mapped
++// the target peak of the Dolby Vision core in HDR10 output (amdv_target_max in the driver); the
++// other display-mapped signals take it too, as Kodi does not read their peak
 +constexpr float MAPPED_PEAK_NITS = 1000.0f;
 +// the grade of a Dolby Vision TV-led signal when the stream carries no HDR statics
 +constexpr float TVLED_PEAK_NITS = 4000.0f;
@@ -257,7 +219,6 @@ new file mode 100644
 +  return device;
 +}
 +
-+// the title peak, else fallback
 +float GetPeak(const AMLCaptureSource& source, float fallback)
 +{
 +  return source.titlePeak > 0 ? source.titlePeak : fallback;
@@ -652,7 +613,7 @@ new file mode 100644
 +
 +  std::lock_guard lock(m_lock);
 +  m_closing--;
-+  m_closed.notify_all();
++  m_streamsChanged.notify_all();
 +}
 +
 +std::shared_ptr<void> CAMLCapture::Lease(int width, int height)
@@ -733,7 +694,34 @@ new file mode 100644
 +    if (m_stream && !m_stream->Matches(width, height))
 +      stale = TakeStream();
 +    stream = m_stream;
-+    UpdateStatics(std::move(meta));
++    // the metadata object changes with the dynamic payloads, the statics rarely
++    if (meta != m_staticsMeta &&
++        (!meta || !m_staticsMeta || meta->hdrMdcv != m_staticsMeta->hdrMdcv ||
++         meta->hdrCll != m_staticsMeta->hdrCll))
++    {
++      // the order and limits of ffmpeg (ff_determine_signal_peak, ff_h2645_sei_to_frame): MaxCLL,
++      // else the mastering display maximum, in 0.0001 cd/m2
++      const std::string cll = meta ? Base64::Decode(meta->hdrCll) : "";
++      const std::string mdcv = meta ? Base64::Decode(meta->hdrMdcv) : "";
++      const auto field = [](const std::string& sei, size_t offset, size_t bytes)
++      {
++        uint32_t value = 0;
++        for (size_t i = offset; i < offset + bytes; i++)
++          value = value << 8 | static_cast<uint8_t>(sei[i]);
++        return value;
++      };
++      const uint32_t maxCll = cll.size() >= 4 ? field(cll, 0, 2) : 0;
++      const uint32_t maxLuminance = mdcv.size() >= 24 ? field(mdcv, 16, 4) : 0;
++      const uint32_t minLuminance = mdcv.size() >= 24 ? field(mdcv, 20, 4) : 0;
++      if (maxCll > 0)
++        m_source.titlePeak = static_cast<float>(maxCll);
++      else if (maxLuminance >= 50000 && maxLuminance <= 100000000 && minLuminance <= 50000 &&
++               minLuminance < maxLuminance)
++        m_source.titlePeak = static_cast<float>(maxLuminance / 10000);
++      else
++        m_source.titlePeak = 0.0f;
++    }
++    m_staticsMeta = std::move(meta);
 +    source = m_source;
 +  }
 +  Close(std::move(stale));
@@ -743,7 +731,7 @@ new file mode 100644
 +    uint32_t epoch = 0;
 +    {
 +      std::unique_lock lock(m_lock);
-+      m_closed.wait(lock, [this] { return m_closing == 0; });
++      m_streamsChanged.wait(lock, [this] { return m_closing == 0; });
 +      if (!CanRead())
 +        return false;
 +      epoch = m_displayEpoch;
@@ -773,15 +761,6 @@ new file mode 100644
 +  unsigned int index = 0;
 +  const CStream::Wake wake =
 +      stream->TakeNewest(maxAge, index) ? CStream::Wake::FRAME : stream->Wait(waitMs, index);
-+  if (wake == CStream::Wake::FRAME)
-+  {
-+    AMLCaptureFrame frame;
-+    frame.color = GetSignal(source);
-+    frame.image = stream->Image(index);
-+    const bool ok = use(*stream, index, frame);
-+    stream->Queue(index);
-+    return ok;
-+  }
 +  // vdin1 stopped the stream without the reader, so the next read opens a new one
 +  if (wake == CStream::Wake::LOST)
 +  {
@@ -796,124 +775,115 @@ new file mode 100644
 +    return false;
 +  }
 +  // vdin1 gives no frames while the output is muted, so a stream stays open through silence
-+  return false;
-+}
++  if (wake != CStream::Wake::FRAME)
++    return false;
 +
-+void CAMLCapture::UpdateStatics(AMLFrameMetadataPtr meta)
-+{
-+  if (meta == m_staticsMeta)
-+    return;
-+
-+  // the metadata object changes with the dynamic payloads, the statics rarely
-+  if (!meta || !m_staticsMeta || meta->hdrMdcv != m_staticsMeta->hdrMdcv ||
-+      meta->hdrCll != m_staticsMeta->hdrCll)
-+    m_source.titlePeak = meta ? AMLGetTitlePeak(*meta) : 0.0f;
-+  m_staticsMeta = std::move(meta);
-+}
-+
-+AMLCaptureColor CAMLCapture::GetSignal(const AMLCaptureSource& source) const
-+{
-+  AMLCaptureColor color;
-+
++  AMLCaptureFrame frame;
++  AMLCaptureColor& color = frame.color;
 +  auto* winSystem = dynamic_cast<CWinSystemAmlogic*>(CServiceBroker::GetWinSystem());
 +  CAMLDisplay* display = winSystem ? winSystem->GetAmlDisplay() : nullptr;
-+  if (!display)
-+    return color;
-+
-+  bool sourcePQ = source.transfer == AVCOL_TRC_SMPTE2084;
-+  bool sourceHLG = source.transfer == AVCOL_TRC_ARIB_STD_B67;
-+  // hdr2sdr and sdr2hdr give the picture the output colour; the stream keeps the source type
-+  const auto settings = CServiceBroker::GetSettingsComponent()->GetSettings();
-+  if (!source.dolbyVision && (settings->GetBool(CSettings::SETTING_COREELEC_AMLOGIC_HDR2SDR) ||
-+                              settings->GetBool(CSettings::SETTING_COREELEC_AMLOGIC_SDR2HDR)))
++  if (display)
 +  {
-+    const auto& components = CServiceBroker::GetAppComponents();
-+    const auto appPlayer = components.GetComponent<CApplicationPlayer>();
-+    VideoStreamInfo stream;
-+    appPlayer->GetVideoStreamInfo(CURRENT_STREAM, stream);
-+    if (stream.valid && (aml_convert_to_sdr(stream.hdrType) || aml_convert_to_hdr(stream.hdrType)))
++    bool sourcePQ = source.transfer == AVCOL_TRC_SMPTE2084;
++    bool sourceHLG = source.transfer == AVCOL_TRC_ARIB_STD_B67;
++    // hdr2sdr and sdr2hdr give the picture the output colour; the stream keeps the source type
++    const auto settings = CServiceBroker::GetSettingsComponent()->GetSettings();
++    if (!source.dolbyVision && (settings->GetBool(CSettings::SETTING_COREELEC_AMLOGIC_HDR2SDR) ||
++                                settings->GetBool(CSettings::SETTING_COREELEC_AMLOGIC_SDR2HDR)))
 +    {
-+      sourceHLG = stream.hdrType == StreamHdrType::HDR_TYPE_HLG;
-+      sourcePQ = stream.hdrType != StreamHdrType::HDR_TYPE_NONE && !sourceHLG;
++      const auto& components = CServiceBroker::GetAppComponents();
++      const auto appPlayer = components.GetComponent<CApplicationPlayer>();
++      VideoStreamInfo stream;
++      appPlayer->GetVideoStreamInfo(CURRENT_STREAM, stream);
++      if (stream.valid &&
++          (aml_convert_to_sdr(stream.hdrType) || aml_convert_to_hdr(stream.hdrType)))
++      {
++        sourceHLG = stream.hdrType == StreamHdrType::HDR_TYPE_HLG;
++        sourcePQ = stream.hdrType != StreamHdrType::HDR_TYPE_NONE && !sourceHLG;
++      }
 +    }
-+  }
-+  bool mapped = !sourcePQ;
++    bool mapped = !sourcePQ;
 +
-+  // hdr_conversion_ctrl does not follow the DV core, so it is read only without DV; under DV,
-+  // vdin1 sees the core3 input in every mode
-+  if (display->aml_get_drmProperty("dv_enable", DRM_MODE_OBJECT_CRTC) == 1 &&
-+      display->aml_get_drmProperty("dv_video_on", DRM_MODE_OBJECT_CRTC) == 1)
-+  {
-+    switch (static_cast<DvMode>(display->aml_get_drmProperty("dv_mode", DRM_MODE_OBJECT_CRTC)))
++    // hdr_conversion_ctrl does not follow the DV core, so it is read only without DV; under DV,
++    // vdin1 sees the core3 input in every mode
++    if (display->aml_get_drmProperty("dv_enable", DRM_MODE_OBJECT_CRTC) == 1 &&
++        display->aml_get_drmProperty("dv_video_on", DRM_MODE_OBJECT_CRTC) == 1)
 +    {
-+      case DvMode::IPT:
-+      case DvMode::IPT_TUNNEL:
-+        if (display->aml_get_drmProperty("dv_ll_policy", DRM_MODE_OBJECT_CRTC) >= DV_LL_YUV422)
-+        {
-+          color.signal = AMLCaptureSignal::DV_LL;
++      switch (static_cast<DvMode>(display->aml_get_drmProperty("dv_mode", DRM_MODE_OBJECT_CRTC)))
++      {
++        case DvMode::IPT:
++        case DvMode::IPT_TUNNEL:
++          if (display->aml_get_drmProperty("dv_ll_policy", DRM_MODE_OBJECT_CRTC) >= DV_LL_YUV422)
++          {
++            color.signal = AMLCaptureSignal::DV_LL;
++            mapped = true;
++          }
++          else
++            color.signal = AMLCaptureSignal::DV_TV_LED;
++          break;
++        case DvMode::HDR10:
++          color.signal = AMLCaptureSignal::DV_HDR10;
 +          mapped = true;
-+        }
-+        else
-+          color.signal = AMLCaptureSignal::DV_TV_LED;
-+        break;
-+      case DvMode::HDR10:
-+        color.signal = AMLCaptureSignal::DV_HDR10;
-+        mapped = true;
-+        break;
-+      case DvMode::SDR10:
-+      case DvMode::SDR8:
-+        color.signal = AMLCaptureSignal::DV_SDR;
-+        break;
-+      default:
-+        if (sourcePQ)
-+          color.signal = AMLCaptureSignal::PQ;
-+        else if (sourceHLG)
-+          color.signal = AMLCaptureSignal::HLG;
-+        break;
++          break;
++        case DvMode::SDR10:
++        case DvMode::SDR8:
++          color.signal = AMLCaptureSignal::DV_SDR;
++          break;
++        default:
++          if (sourcePQ)
++            color.signal = AMLCaptureSignal::PQ;
++          else if (sourceHLG)
++            color.signal = AMLCaptureSignal::HLG;
++          break;
++      }
 +    }
-+  }
-+  else
-+  {
-+    switch (static_cast<HdrOutput>(
-+        display->aml_get_drmProperty("hdr_conversion_ctrl", DRM_MODE_OBJECT_CRTC)))
++    else
 +    {
-+      case HdrOutput::HDR10:
-+      case HdrOutput::HDR10PLUS:
-+      case HdrOutput::CUVA_HDR:
-+        color.signal = AMLCaptureSignal::PQ;
++      switch (static_cast<HdrOutput>(
++          display->aml_get_drmProperty("hdr_conversion_ctrl", DRM_MODE_OBJECT_CRTC)))
++      {
++        case HdrOutput::HDR10:
++        case HdrOutput::HDR10PLUS:
++        case HdrOutput::CUVA_HDR:
++          color.signal = AMLCaptureSignal::PQ;
++          break;
++        case HdrOutput::HLG:
++        case HdrOutput::CUVA_HLG:
++          color.signal = AMLCaptureSignal::HLG;
++          break;
++        default:
++          break;
++      }
++    }
++
++    switch (color.signal)
++    {
++      case AMLCaptureSignal::PQ:
++      case AMLCaptureSignal::DV_LL:
++      case AMLCaptureSignal::DV_HDR10:
++        color.luminance = mapped ? MAPPED_PEAK_NITS : GetPeak(source, PQ_PEAK_NITS);
 +        break;
-+      case HdrOutput::HLG:
-+      case HdrOutput::CUVA_HLG:
-+        color.signal = AMLCaptureSignal::HLG;
++      case AMLCaptureSignal::HLG:
++        color.luminance = HLG_PEAK_NITS;
++        break;
++      case AMLCaptureSignal::DV_TV_LED:
++        color.luminance = GetPeak(source, source.dolbyVision ? TVLED_PEAK_NITS : MAPPED_PEAK_NITS);
 +        break;
 +      default:
 +        break;
 +    }
 +  }
 +
-+  switch (color.signal)
-+  {
-+    case AMLCaptureSignal::PQ:
-+    case AMLCaptureSignal::DV_LL:
-+    case AMLCaptureSignal::DV_HDR10:
-+      color.luminance = mapped ? MAPPED_PEAK_NITS : GetPeak(source, PQ_PEAK_NITS);
-+      break;
-+    case AMLCaptureSignal::HLG:
-+      color.luminance = HLG_PEAK_NITS;
-+      break;
-+    case AMLCaptureSignal::DV_TV_LED:
-+      color.luminance = GetPeak(source, source.dolbyVision ? TVLED_PEAK_NITS : MAPPED_PEAK_NITS);
-+      break;
-+    default:
-+      break;
-+  }
-+  return color;
++  frame.image = stream->Image(index);
++  const bool ok = use(*stream, index, frame);
++  stream->Queue(index);
++  return ok;
 +}
 diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
 new file mode 100644
 --- /dev/null
 +++ b/xbmc/utils/AMLCapture.h
-@@ -0,0 +0,114 @@
+@@ -0,0 +0,111 @@
 +/*
 + *  Copyright (C) 2026 Team CoreELEC
 + *
@@ -1001,15 +971,12 @@ new file mode 100644
 +  //! takes m_stream for Close; m_lock must be held
 +  std::shared_ptr<CStream> TakeStream();
 +  void Close(std::shared_ptr<CStream> stream);
-+  AMLCaptureColor GetSignal(const AMLCaptureSource& source) const;
-+  //! m_lock must be held
-+  void UpdateStatics(std::shared_ptr<const AMLFrameMetadata> meta);
 +
 +  std::mutex m_lock;
 +  std::shared_ptr<CStream> m_stream;
 +  //! taken streams not closed yet; the node refuses a new input while one is open
 +  int m_closing{0};
-+  std::condition_variable m_closed;
++  std::condition_variable m_streamsChanged;
 +  int m_leases{0};
 +  std::vector<std::pair<int, int>> m_continuousSizes;
 +  bool m_displayLost{false};
@@ -1032,7 +999,7 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 new file mode 100644
 --- /dev/null
 +++ b/xbmc/utils/AMLCaptureConvert.cpp
-@@ -0,0 +0,521 @@
+@@ -0,0 +0,485 @@
 +/*
 + *  Copyright (C) 2026 Team CoreELEC
 + *
@@ -1080,8 +1047,9 @@ new file mode 100644
 +}};
 +// clang-format on
 +
-+// under Dolby Vision, vdin1 VD1 holds full-range ICtCp in every output mode, Ct at a quarter and
-+// Cp at half the I scale; fitted from VD1, tunnel and wire grabs of two titles on three SoCs
++// under Dolby Vision, the VD1 tap holds full-range ITU-R BT.2100 ICtCp in every output mode, Ct at
++// a quarter and Cp at half the I scale; fitted from VD1, tunnel and wire grabs of two titles on
++// three SoCs
 +constexpr float VD1_I_SPAN = 256.0f;
 +constexpr float VD1_CT_SPAN = 64.0f;
 +constexpr float VD1_CP_SPAN = 128.0f;
@@ -1262,21 +1230,6 @@ new file mode 100644
 +  return tables;
 +}
 +
-+bool IsSdr(AMLCaptureSignal signal)
-+{
-+  return signal == AMLCaptureSignal::SDR || signal == AMLCaptureSignal::DV_SDR;
-+}
-+
-+void YccToRgb(const float ycc[3], float kr, float kb, float out[3])
-+{
-+  const float y = (ycc[0] - LIMITED_BLACK) / LIMITED_LUMA_SPAN;
-+  const float cb = (ycc[1] - LIMITED_CHROMA_ZERO) / LIMITED_CHROMA_SPAN;
-+  const float cr = (ycc[2] - LIMITED_CHROMA_ZERO) / LIMITED_CHROMA_SPAN;
-+  out[0] = y + 2 * (1 - kr) * cr;
-+  out[2] = y + 2 * (1 - kb) * cb;
-+  out[1] = (y - kr * out[0] - kb * out[2]) / (1 - kr - kb);
-+}
-+
 +// ICtCp codes to linear BT.2020; both matrices stay in double, as in saturated colours the terms
 +// nearly cancel; inlined, as an out-of-line call per pixel keeps the row from vectorizing
 +[[gnu::always_inline]] inline void IctcpToLinear(
@@ -1318,27 +1271,6 @@ new file mode 100644
 +    v[x] = LookupLog(t, v[x]);
 +}
 +
-+// scales a pixel by the curve at its brightest channel, which keeps its hue (libplacebo
-+// PL_TONE_MAP_MAX, ffmpeg vf_tonemap without desaturation); a channel past the PQ range scales
-+// to white with the others
-+void ToneMapRow(const std::vector<float>& encode,
-+                const std::vector<float>& gain,
-+                const Planes& p,
-+                int width)
-+{
-+  const float* e = encode.data();
-+  const float* g = gain.data();
-+  for (int x = 0; x < width; x++)
-+  {
-+    float brightest = p[0][x] > p[1][x] ? p[0][x] : p[1][x];
-+    brightest = brightest > p[2][x] ? brightest : p[2][x];
-+    const float k = LookupLog(g, brightest);
-+    const float scale = brightest > 1.0f ? 1.0f / brightest : 1.0f;
-+    for (float* v : p)
-+      v[x] = LookupLog(e, v[x] * scale) * k;
-+  }
-+}
-+
 +// in float, which stays within a code of double for these gamut matrices; the Dolby Vision
 +// decode keeps double
 +void ApplyRow(const Matrix& m, const Planes& p, int width)
@@ -1365,12 +1297,14 @@ new file mode 100644
 +{
 +  for (int x = 0; x < width; x++)
 +  {
-+    const float ycc[3] = {y[x] / CODE_SCALE_8_TO_16, cb[x] / CODE_SCALE_8_TO_16,
-+                          cr[x] / CODE_SCALE_8_TO_16};
-+    float rgb[3];
-+    YccToRgb(ycc, kr, kb, rgb);
-+    for (int c = 0; c < 3; c++)
-+      p[c][x] = rgb[c];
++    const float luma = (y[x] / CODE_SCALE_8_TO_16 - LIMITED_BLACK) / LIMITED_LUMA_SPAN;
++    const float b = (cb[x] / CODE_SCALE_8_TO_16 - LIMITED_CHROMA_ZERO) / LIMITED_CHROMA_SPAN;
++    const float r = (cr[x] / CODE_SCALE_8_TO_16 - LIMITED_CHROMA_ZERO) / LIMITED_CHROMA_SPAN;
++    const float red = luma + 2 * (1 - kr) * r;
++    const float blue = luma + 2 * (1 - kb) * b;
++    p[0][x] = red;
++    p[1][x] = (luma - kr * red - kb * blue) / (1 - kr - kb);
++    p[2][x] = blue;
 +  }
 +}
 +
@@ -1411,44 +1345,6 @@ new file mode 100644
 +  }
 +}
 +
-+// R'G'B' of an SDR signal, else linear BT.2020; true for linear
-+bool DecodeRow(AMLCaptureSignal signal,
-+               const uint16_t* y,
-+               const uint16_t* cb,
-+               const uint16_t* cr,
-+               int width,
-+               const Tables& tables,
-+               const Planes& p)
-+{
-+  switch (signal)
-+  {
-+    case AMLCaptureSignal::PQ:
-+      YccRow(y, cb, cr, width, BT2020_KR, BT2020_KB, p);
-+      for (float* v : p)
-+        LookupRow(tables.pqToLinear, v, width);
-+      return true;
-+    case AMLCaptureSignal::HLG:
-+      YccRow(y, cb, cr, width, BT2020_KR, BT2020_KB, p);
-+      HlgRowToLinear(tables, p, width);
-+      return true;
-+    case AMLCaptureSignal::DV_TV_LED:
-+    case AMLCaptureSignal::DV_LL:
-+    case AMLCaptureSignal::DV_HDR10:
-+      IctcpRow(y, cb, cr, width, tables, p[0], p[1], p[2]);
-+      return true;
-+    case AMLCaptureSignal::DV_SDR:
-+      IctcpRow(y, cb, cr, width, tables, p[0], p[1], p[2]);
-+      ApplyRow(BT2020_TO_BT709, p, width);
-+      for (float* v : p)
-+        LookupLogRow(tables.linearToBt1886, v, width);
-+      return false;
-+    case AMLCaptureSignal::SDR:
-+    default:
-+      YccRow(y, cb, cr, width, BT709_KR, BT709_KB, p);
-+      return false;
-+  }
-+}
-+
 +uint8_t To8(float v)
 +{
 +  return static_cast<uint8_t>(v * 255 + 0.5f);
@@ -1477,54 +1373,6 @@ new file mode 100644
 +  sws_freeContext(m_scaleContext);
 +}
 +
-+const std::vector<float>& CAMLCaptureConvert::GetToneMap(float luminance)
-+{
-+  if (luminance == m_toneMapLuminance && !m_toneMap.empty())
-+    return m_toneMap;
-+
-+  // the shader clips at half the peak; white at the peak rolls the highlights off instead
-+  const double white = Hable(TONEMAP_SCALE * static_cast<double>(luminance) / PQ_PEAK_NITS);
-+  m_toneMap = MakeLogTable(
-+      [white](double linear)
-+      {
-+        const double sdr = std::clamp(Hable(linear * TONEMAP_SCALE) / white, 0.0, 1.0);
-+        return LinearToSdr(sdr / linear);
-+      });
-+  m_toneMapLuminance = luminance;
-+  return m_toneMap;
-+}
-+
-+bool CAMLCaptureConvert::Stage(const AMLCaptureImage& src, int width, int height)
-+{
-+  const std::size_t plane = static_cast<std::size_t>(width) * height;
-+  m_yuv.Resize(plane * 3);
-+  uint8_t* yuv[] = {reinterpret_cast<uint8_t*>(m_yuv.Data()),
-+                    reinterpret_cast<uint8_t*>(m_yuv.Data() + plane),
-+                    reinterpret_cast<uint8_t*>(m_yuv.Data() + 2 * plane), nullptr};
-+  const int yuvStride[] = {width * 2, width * 2, width * 2, 0};
-+
-+  // the capture mapping is uncached: one sequential read, and every pass after it on the copy
-+  const std::size_t luma = static_cast<std::size_t>(src.width) * src.height;
-+  m_source.Resize(luma + luma / 2);
-+  for (int y = 0; y < src.height; y++)
-+    std::memcpy(m_source.Data() + static_cast<std::size_t>(y) * src.width,
-+                src.data[0] + static_cast<std::ptrdiff_t>(y) * src.linesize[0], src.width);
-+  for (int y = 0; y < src.height / 2; y++)
-+    std::memcpy(m_source.Data() + luma + static_cast<std::size_t>(y) * src.width,
-+                src.data[1] + static_cast<std::ptrdiff_t>(y) * src.linesize[1], src.width);
-+
-+  m_scaleContext =
-+      sws_getCachedContext(m_scaleContext, src.width, src.height, AV_PIX_FMT_NV12, width, height,
-+                           AV_PIX_FMT_YUV444P16LE, SWS_BILINEAR, nullptr, nullptr, nullptr);
-+  if (!m_scaleContext)
-+    return false;
-+
-+  const uint8_t* srcData[] = {m_source.Data(), m_source.Data() + luma, nullptr, nullptr};
-+  const int srcStride[] = {src.width, src.width, 0, 0};
-+  sws_scale(m_scaleContext, srcData, srcStride, 0, src.height, yuv, yuvStride);
-+  return true;
-+}
-+
 +bool CAMLCaptureConvert::Convert(const AMLCaptureImage& src,
 +                                 const AMLCaptureColor& color,
 +                                 const AMLCaptureImage& dst)
@@ -1533,21 +1381,104 @@ new file mode 100644
 +      dst.height <= 0 || dst.format != AV_PIX_FMT_BGRA)
 +    return false;
 +
-+  if (!Stage(src, dst.width, dst.height))
++  const std::size_t plane = static_cast<std::size_t>(dst.width) * dst.height;
++  const std::size_t srcPlane = static_cast<std::size_t>(src.width) * src.height;
++  m_yuv.Resize(plane * 3);
++  const uint8_t* srcData[4]{};
++  int srcStride[4]{};
++  // the capture mapping is uncached: one sequential read, and every pass after it on the copy
++  m_source.Resize(srcPlane + srcPlane / 2);
++  for (int c = 0; c < 2; c++)
++  {
++    uint8_t* copy = m_source.Data() + c * srcPlane;
++    for (int y = 0; y < src.height / (c + 1); y++)
++      std::memcpy(copy + static_cast<std::size_t>(y) * src.width,
++                  src.data[c] + static_cast<std::ptrdiff_t>(y) * src.linesize[c], src.width);
++    srcData[c] = copy;
++    srcStride[c] = src.width;
++  }
++
++  m_scaleContext = sws_getCachedContext(m_scaleContext, src.width, src.height, AV_PIX_FMT_NV12,
++                                        dst.width, dst.height, AV_PIX_FMT_YUV444P16LE, SWS_BILINEAR,
++                                        nullptr, nullptr, nullptr);
++  if (!m_scaleContext)
 +    return false;
 +
-+  const std::size_t plane = static_cast<std::size_t>(dst.width) * dst.height;
-+  const std::vector<float>* toneMap = IsSdr(color.signal) ? nullptr : &GetToneMap(color.luminance);
++  uint8_t* yuv[] = {reinterpret_cast<uint8_t*>(m_yuv.Data()),
++                    reinterpret_cast<uint8_t*>(m_yuv.Data() + plane),
++                    reinterpret_cast<uint8_t*>(m_yuv.Data() + 2 * plane), nullptr};
++  const int yuvStride[] = {dst.width * 2, dst.width * 2, dst.width * 2, 0};
++  sws_scale(m_scaleContext, srcData, srcStride, 0, src.height, yuv, yuvStride);
++
++  const bool toneMap =
++      color.signal != AMLCaptureSignal::SDR && color.signal != AMLCaptureSignal::DV_SDR;
++  if (toneMap && (color.luminance != m_toneMapLuminance || m_toneMap.empty()))
++  {
++    // the shader clips at half the peak; white at the peak rolls the highlights off instead
++    const double white = Hable(TONEMAP_SCALE * static_cast<double>(color.luminance) / PQ_PEAK_NITS);
++    m_toneMap = MakeLogTable(
++        [white](double linear)
++        {
++          const double mapped = std::clamp(Hable(linear * TONEMAP_SCALE) / white, 0.0, 1.0);
++          return LinearToSdr(mapped / linear);
++        });
++    m_toneMapLuminance = color.luminance;
++  }
++
 +  const Tables& tables = GetTables();
 +  std::vector<float> rows(static_cast<std::size_t>(dst.width) * 3);
 +  const Planes p = {rows.data(), rows.data() + dst.width, rows.data() + 2 * dst.width};
 +  for (int y = 0; y < dst.height; y++)
 +  {
 +    const uint16_t* luma = m_yuv.Data() + static_cast<std::size_t>(y) * dst.width;
-+    if (DecodeRow(color.signal, luma, luma + plane, luma + 2 * plane, dst.width, tables, p))
++    const uint16_t* cb = luma + plane;
++    const uint16_t* cr = cb + plane;
++    // to R'G'B' of an SDR signal, else to linear BT.2020
++    switch (color.signal)
++    {
++      case AMLCaptureSignal::PQ:
++        YccRow(luma, cb, cr, dst.width, BT2020_KR, BT2020_KB, p);
++        for (float* v : p)
++          LookupRow(tables.pqToLinear, v, dst.width);
++        break;
++      case AMLCaptureSignal::HLG:
++        YccRow(luma, cb, cr, dst.width, BT2020_KR, BT2020_KB, p);
++        HlgRowToLinear(tables, p, dst.width);
++        break;
++      case AMLCaptureSignal::DV_TV_LED:
++      case AMLCaptureSignal::DV_LL:
++      case AMLCaptureSignal::DV_HDR10:
++        IctcpRow(luma, cb, cr, dst.width, tables, p[0], p[1], p[2]);
++        break;
++      case AMLCaptureSignal::DV_SDR:
++        IctcpRow(luma, cb, cr, dst.width, tables, p[0], p[1], p[2]);
++        ApplyRow(BT2020_TO_BT709, p, dst.width);
++        for (float* v : p)
++          LookupLogRow(tables.linearToBt1886, v, dst.width);
++        break;
++      case AMLCaptureSignal::SDR:
++      default:
++        YccRow(luma, cb, cr, dst.width, BT709_KR, BT709_KB, p);
++        break;
++    }
++
++    if (toneMap)
 +    {
 +      ApplyRow(BT2020_TO_BT709, p, dst.width);
-+      ToneMapRow(tables.linearToSdr, *toneMap, p, dst.width);
++      // the curve at the brightest channel scales the pixel, which keeps its hue (libplacebo
++      // PL_TONE_MAP_MAX, ffmpeg vf_tonemap without desaturation); a channel past the PQ range
++      // scales to white with the others
++      const float* encode = tables.linearToSdr.data();
++      const float* gain = m_toneMap.data();
++      for (int x = 0; x < dst.width; x++)
++      {
++        float brightest = p[0][x] > p[1][x] ? p[0][x] : p[1][x];
++        brightest = brightest > p[2][x] ? brightest : p[2][x];
++        const float k = LookupLog(gain, brightest);
++        const float scale = brightest > 1.0f ? 1.0f / brightest : 1.0f;
++        for (float* v : p)
++          v[x] = LookupLog(encode, v[x] * scale) * k;
++      }
 +    }
 +
 +    StoreRow8<2, 0>(p, dst.width, dst.data[0] + static_cast<std::ptrdiff_t>(y) * dst.linesize[0]);
@@ -1558,7 +1489,7 @@ diff --git a/xbmc/utils/AMLCaptureConvert.h b/xbmc/utils/AMLCaptureConvert.h
 new file mode 100644
 --- /dev/null
 +++ b/xbmc/utils/AMLCaptureConvert.h
-@@ -0,0 +0,95 @@
+@@ -0,0 +0,92 @@
 +/*
 + *  Copyright (C) 2026 Team CoreELEC
 + *
@@ -1645,9 +1576,6 @@ new file mode 100644
 +               const AMLCaptureImage& dst);
 +
 +private:
-+  bool Stage(const AMLCaptureImage& src, int width, int height);
-+  const std::vector<float>& GetToneMap(float luminance);
-+
 +  SwsContext* m_scaleContext{nullptr};
 +  CAMLCaptureScratch<uint8_t> m_source;
 +  CAMLCaptureScratch<uint16_t> m_yuv;

@@ -548,9 +548,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +        }
 +      }
 +
-       // while players are still playing, keep going to allow seekbacks; pictures left in the
-       // decoder are not in its queue, and only the decoder knows when it has shown them
-       if (m_VideoPlayerAudio->HasData() ||
+       if (!m_VideoPlayerVideo->HasData())
+         SendAudioInputEnd();
+ 
 @@ -0,10 +0,7 @@
        // at the end of a played out item, report its close and end as OnExit does and wait for
        // the next item to open in this player; the video stream stays open, so its decoder keeps
@@ -700,7 +700,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.h b/xbmc/cores/VideoPlayer/Video
 +  void CancelPrefetch(std::string_view reason);
    bool ShouldDeferSync(bool ready, std::chrono::steady_clock::time_point now);
    bool ShouldWaitForSync(std::chrono::steady_clock::time_point now);
-   std::shared_ptr<CDVDInputStreamBluray> GetBlurayInputStream() const;
+   void SendAudioInputEnd();
 @@ -0,6 +0,13 @@
    bool m_endReported{false};
    // the next item opens in place of a parked one

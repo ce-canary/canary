@@ -13,8 +13,8 @@ that the vpp has a second write-back channel.
  arch/arm64/boot/dts/amlogic/coreelec_s6_common.dtsi | 12 ++++++++++++
  .../arm64/boot/dts/amlogic/coreelec_sc2_common.dtsi | 10 +++++++++-
  .../arm64/boot/dts/amlogic/coreelec_sm1_common.dtsi | 12 ++++++++++++
- arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi |  6 +++++-
- 6 files changed, 60 insertions(+), 3 deletions(-)
+ arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi | 10 +++++++++-
+ 6 files changed, 64 insertions(+), 3 deletions(-)
 
 diff --git a/arch/arm64/boot/dts/amlogic/coreelec_g12a_common.dtsi b/arch/arm64/boot/dts/amlogic/coreelec_g12a_common.dtsi
 --- a/arch/arm64/boot/dts/amlogic/coreelec_g12a_common.dtsi
@@ -146,7 +146,7 @@ diff --git a/arch/arm64/boot/dts/amlogic/coreelec_sm1_common.dtsi b/arch/arm64/b
 diff --git a/arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi b/arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi
 --- a/arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi
 +++ b/arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi
-@@ -0,7 +0,11 @@
+@@ -0,7 +0,13 @@
  };
  
  &vdin0 {
@@ -156,6 +156,15 @@ diff --git a/arch/arm64/boot/dts/amlogic/coreelec_t7_common.dtsi b/arch/arm64/bo
 +	/* vdin1's inputs: VD1, VD2, VD3, OSD1, OSD2, VPP, POST_BLEND */
 +	fe_ports = <0x0000a002 0x0000a003 0x0000a004 0x0000a005
 +		    0x0000a006 0x0000a008 0x0000a009>;
++	/* VPP_WR_BAK_CTRL selects a tap for each of two channels */
++	wb_channels = <2>;
  };
  
  &i2c2 {
+@@ -0,4 +0,6 @@
+ 	/* VD1, VD2, VD3, OSD1, OSD2, VPP, POST_BLEND; the driver holds 7 */
+ 	fe_ports = <0x0000a002 0x0000a003 0x0000a004 0x0000a005
+ 		    0x0000a006 0x0000a008 0x0000a009>;
++	/* VPP_WR_BAK_CTRL selects a tap for each of two channels */
++	wb_channels = <2>;
+ };

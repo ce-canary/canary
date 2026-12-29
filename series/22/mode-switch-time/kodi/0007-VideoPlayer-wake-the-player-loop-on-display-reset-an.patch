@@ -4,68 +4,29 @@ Date: Sun, 8 Nov 2026 22:58:43 -0600
 Subject: [PATCH] VideoPlayer: wake the player loop on display reset and
  messages
 
-The player thread sleeps a fixed time on each idle pass, up to 100 ms.
-A start sync or a display reset posted meanwhile waits out the sleep.
-The first frame of a fully buffered clip, such as a Blu-ray menu
-intro, then holds up to 100 ms before the clock starts.
+The player thread sleeps a fixed time on most idle passes, 10 ms in a
+Blu-ray menu and up to 100 ms. A start sync, a display reset or a key
+posted meanwhile waits out the sleep, so the first frame of a menu
+intro holds longer before the clock starts.
 ---
- xbmc/cores/VideoPlayer/DVDMessageQueue.cpp | 12 ++++++++++
- xbmc/cores/VideoPlayer/DVDMessageQueue.h   |  1 +
- xbmc/cores/VideoPlayer/VideoPlayer.cpp     | 27 ++++++++++++++--------
- xbmc/cores/VideoPlayer/VideoPlayer.h       |  2 ++
- 4 files changed, 33 insertions(+), 9 deletions(-)
+ xbmc/cores/VideoPlayer/VideoPlayer.cpp | 20 +++++++++++---------
+ xbmc/cores/VideoPlayer/VideoPlayer.h   |  1 +
+ 2 files changed, 12 insertions(+), 9 deletions(-)
 
-diff --git a/xbmc/cores/VideoPlayer/DVDMessageQueue.cpp b/xbmc/cores/VideoPlayer/DVDMessageQueue.cpp
---- a/xbmc/cores/VideoPlayer/DVDMessageQueue.cpp
-+++ b/xbmc/cores/VideoPlayer/DVDMessageQueue.cpp
-@@ -0,6 +0,18 @@
-   }
- }
- 
-+void CDVDMessageQueue::WaitForMessage(std::chrono::milliseconds timeout)
-+{
-+  std::unique_lock lock(m_section);
-+
-+  if (m_bAbortRequest || !m_messages.empty() || !m_prioMessages.empty())
-+    return;
-+
-+  m_hEvent.Reset();
-+  lock.unlock();
-+  m_hEvent.Wait(timeout);
-+}
-+
- int CDVDMessageQueue::GetLevel(bool dataLevel) const
- {
-   std::unique_lock lock(m_section);
-diff --git a/xbmc/cores/VideoPlayer/DVDMessageQueue.h b/xbmc/cores/VideoPlayer/DVDMessageQueue.h
---- a/xbmc/cores/VideoPlayer/DVDMessageQueue.h
-+++ b/xbmc/cores/VideoPlayer/DVDMessageQueue.h
-@@ -0,6 +0,7 @@
-   bool IsEmpty() const;
-   bool ReceivedAbortRequest() { return m_bAbortRequest; }
-   void WaitUntilEmpty();
-+  void WaitForMessage(std::chrono::milliseconds timeout);
- 
-   // non messagequeue related functions
-   bool IsFull() const { return GetLevel(true) == 100; }
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoPlayer.cpp
-@@ -0,6 +0,14 @@
-   return true;
- }
+@@ -0,8 +0,9 @@
+   if(m_pInputStream)
+     m_pInputStream->Abort();
  
-+void CVideoPlayer::StopThread(bool bWait)
-+{
-+  // the player loop's waits do not wake on the stop event
-+  m_messenger.Abort();
+-  // a wait for messages does not wake on the stop
++  // the player loop's waits do not wake on the stop
+   m_messenger.Abort();
 +  m_displayReset.Set();
-+  CThread::StopThread(bWait);
-+}
-+
- bool CVideoPlayer::CloseFile(bool reopen)
- {
-   CLog::Log(LOGINFO, "CVideoPlayer::CloseFile()");
+ 
+   m_renderManager.UnInit();
+ 
 @@ -0,7 +0,7 @@
      if (m_displayLost)
      {
@@ -137,15 +98,6 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
          continue;
        }
  
-@@ -0,7 +0,7 @@
-       {
-         if (!m_VideoPlayerVideo->HasData())
-           SendAudioInputEnd();
--        CThread::Sleep(100ms);
-+        m_messenger.WaitForMessage(100ms);
-         continue;
-       }
- 
 @@ -0,6 +0,7 @@
    m_VideoPlayerVideo->SendMessage(std::make_shared<CDVDMsgBool>(CDVDMsg::GENERAL_PAUSE, false), 1);
    m_clock.Pause(false);
@@ -157,14 +109,6 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.h b/xbmc/cores/VideoPlayer/VideoPlayer.h
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.h
 +++ b/xbmc/cores/VideoPlayer/VideoPlayer.h
-@@ -0,6 +0,7 @@
-   void OnStartup() override;
-   void OnExit() override;
-   void Process() override;
-+  void StopThread(bool bWait = true) override;
-   void VideoParamsChange() override;
-   void GetDebugInfo(std::string &audio, std::string &video, std::string &general) override;
-   void UpdateClockSync(bool enabled) override;
 @@ -0,6 +0,7 @@
    bool m_updateStreamDetails{false};
  

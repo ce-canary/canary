@@ -8,9 +8,9 @@ Only the vdin1 node was used. Where the SoC has a second loopback
 vdin, the screen and the video still took turns on vdin1 at half
 rate each, and every shot stopped the stream the feed read from.
 ---
- xbmc/utils/AMLCapture.cpp | 160 ++++++++++++++++++++++----------------
+ xbmc/utils/AMLCapture.cpp | 186 ++++++++++++++++++++++----------------
  xbmc/utils/AMLCapture.h   |  12 +--
- 2 files changed, 100 insertions(+), 72 deletions(-)
+ 2 files changed, 113 insertions(+), 85 deletions(-)
 
 diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 --- a/xbmc/utils/AMLCapture.cpp
@@ -39,41 +39,64 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +  bool vdin1{false};
    //! per AMLCaptureInput, the node input of its tap, -1 without one
    std::array<int, 2> inputs{-1, -1};
-   //! the widest scaled capture
+-  //! the widest scaled capture
++  //! the largest width the node lists
    int maxWidth{0};
 +  bool shot{false};
  
    bool Offers(AMLCaptureInput input) const { return inputs[static_cast<size_t>(input)] >= 0; }
  };
-@@ -0,7 +0,7 @@
+@@ -0,68 +0,78 @@
+   height = static_cast<int>(screenHeight * scale) & ~1;
+ }
  
- std::vector<AMLCaptureDevice> Discover()
+-std::vector<AMLCaptureDevice> Discover()
++const std::vector<AMLCaptureDevice>& FindDevices()
  {
 -  AMLCaptureDevice device;
-+  std::vector<AMLCaptureDevice> devices;
+-
+-  // only vdin nodes are opened: other V4L2 drivers allocate on open
+-  std::error_code ec;
+-  for (const auto& entry : std::filesystem::directory_iterator("/sys/class/video4linux", ec))
++  static const std::vector<AMLCaptureDevice> found = []
+   {
+-    CSysfsPath name{entry.path().string() + "/name"};
+-    if (name.Get<std::string>().value_or("") != "vdin_video")
+-      continue;
+-
+-    const std::string path = "/dev/" + entry.path().filename().string();
+-    const int fd = open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+-    if (fd < 0)
+-      continue;
++    std::vector<AMLCaptureDevice> devices;
  
-   // only vdin nodes are opened: other V4L2 drivers allocate on open
-   std::error_code ec;
-@@ -0,45 +0,55 @@
-     if (fd < 0)
-       continue;
- 
-+    // a node is an engine by its loopback taps; vdin binds a tap to a write-back channel itself,
-+    // so the first input of a tap names it
-+    AMLCaptureDevice device;
-+    device.path = path;
-     v4l2_capability cap{};
+-    v4l2_capability cap{};
 -    if (ioctl(fd, VIDIOC_QUERYCAP, &cap) == 0 &&
 -        std::string(reinterpret_cast<const char*>(cap.bus_info)) == "vdin1 v4l2")
-+    device.vdin1 = ioctl(fd, VIDIOC_QUERYCAP, &cap) == 0 &&
-+                   std::string(reinterpret_cast<const char*>(cap.bus_info)) == "vdin1 v4l2";
-+    v4l2_input input{};
-+    for (input.index = 0; ioctl(fd, VIDIOC_ENUMINPUT, &input) == 0; input.index++)
++    // only vdin nodes are opened: other V4L2 drivers allocate on open
++    std::error_code ec;
++    for (const auto& entry : std::filesystem::directory_iterator("/sys/class/video4linux", ec))
      {
--      v4l2_input input{};
--      for (input.index = 0; ioctl(fd, VIDIOC_ENUMINPUT, &input) == 0; input.index++)
--      {
--        const std::string inputName(reinterpret_cast<const char*>(input.name));
++      CSysfsPath name{entry.path().string() + "/name"};
++      if (name.Get<std::string>().value_or("") != "vdin_video")
++        continue;
++
++      const std::string path = "/dev/" + entry.path().filename().string();
++      const int fd = open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
++      if (fd < 0)
++        continue;
++
++      // a node is an engine by its loopback taps; vdin binds a tap to a write-back channel itself,
++      // so the first input of a tap names it
++      AMLCaptureDevice device;
++      device.path = path;
++      v4l2_capability cap{};
++      device.vdin1 = ioctl(fd, VIDIOC_QUERYCAP, &cap) == 0 &&
++                     std::string(reinterpret_cast<const char*>(cap.bus_info)) == "vdin1 v4l2";
+       v4l2_input input{};
+       for (input.index = 0; ioctl(fd, VIDIOC_ENUMINPUT, &input) == 0; input.index++)
+       {
+         const std::string inputName(reinterpret_cast<const char*>(input.name));
 -        if (inputName == "VIU1_WB0_VD1")
 -        {
 -          device.path = path;
@@ -83,35 +106,39 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 -        else if (inputName == "VIU1_WB0_POST_BLEND")
 -          device.inputs[static_cast<size_t>(AMLCaptureInput::SCREEN)] =
 -              static_cast<int>(input.index);
--      }
--      v4l2_frmsizeenum size{};
--      size.pixel_format = V4L2_PIX_FMT_NV12;
--      if (ioctl(fd, VIDIOC_ENUM_FRAMESIZES, &size) == 0)
--        device.maxWidth = static_cast<int>(size.stepwise.max_width);
--      else
++        if (!inputName.starts_with("VIU1_"))
++          continue;
++        int* port = nullptr;
++        if (inputName.ends_with("_VD1"))
++          port = &device.inputs[static_cast<size_t>(AMLCaptureInput::VIDEO)];
++        else if (inputName.ends_with("_POST_BLEND"))
++          port = &device.inputs[static_cast<size_t>(AMLCaptureInput::SCREEN)];
++        if (port && *port < 0)
++          *port = static_cast<int>(input.index);
+       }
++      v4l2_fmtdesc format{};
++      format.type = BUFFER_TYPE;
++      for (format.index = 0; ioctl(fd, VIDIOC_ENUM_FMT, &format) == 0; format.index++)
++        device.shot = device.shot || format.pixelformat == PIX_FMT_YUV422_10P;
+       v4l2_frmsizeenum size{};
+       size.pixel_format = V4L2_PIX_FMT_NV12;
+       if (ioctl(fd, VIDIOC_ENUM_FRAMESIZES, &size) == 0)
+         device.maxWidth = static_cast<int>(size.stepwise.max_width);
+       else
 -        device.inputs[static_cast<size_t>(AMLCaptureInput::VIDEO)] = -1;
-+      const std::string inputName(reinterpret_cast<const char*>(input.name));
-+      if (!inputName.starts_with("VIU1_"))
++        device.inputs = {-1, -1};
++      close(fd);
++
++      if (!device.Offers(AMLCaptureInput::VIDEO) && !device.Offers(AMLCaptureInput::SCREEN))
 +        continue;
-+      int* port = nullptr;
-+      if (inputName.ends_with("_VD1"))
-+        port = &device.inputs[static_cast<size_t>(AMLCaptureInput::VIDEO)];
-+      else if (inputName.ends_with("_POST_BLEND"))
-+        port = &device.inputs[static_cast<size_t>(AMLCaptureInput::SCREEN)];
-+      if (port && *port < 0)
-+        *port = static_cast<int>(input.index);
++      CLog::Log(LOGINFO,
++                "CAMLCapture::FindDevices: capture on {}: video input {}, screen input {}{}",
++                device.path, device.inputs[static_cast<size_t>(AMLCaptureInput::VIDEO)],
++                device.inputs[static_cast<size_t>(AMLCaptureInput::SCREEN)],
++                device.shot ? ", 10-bit shots" : "");
++      devices.push_back(device);
      }
-+    v4l2_fmtdesc format{};
-+    format.type = BUFFER_TYPE;
-+    for (format.index = 0; ioctl(fd, VIDIOC_ENUM_FMT, &format) == 0; format.index++)
-+      device.shot = device.shot || format.pixelformat == PIX_FMT_YUV422_10P;
-+    v4l2_frmsizeenum size{};
-+    size.pixel_format = V4L2_PIX_FMT_NV12;
-+    if (ioctl(fd, VIDIOC_ENUM_FRAMESIZES, &size) == 0)
-+      device.maxWidth = static_cast<int>(size.stepwise.max_width);
-+    else
-+      device.inputs = {-1, -1};
-     close(fd);
+-    close(fd);
 -    if (device.Offers(AMLCaptureInput::VIDEO))
 -      break;
 -  }
@@ -120,29 +147,30 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 -  {
 -    CLog::Log(LOGINFO, "CAMLCapture::{}: no vdin1 video capture node", __FUNCTION__);
 -    return {};
-+    if (!device.Offers(AMLCaptureInput::VIDEO) && !device.Offers(AMLCaptureInput::SCREEN))
-+      continue;
-+    CLog::Log(LOGINFO, "CAMLCapture::{}: capture on {}: video input {}, screen input {}{}",
-+              __FUNCTION__, device.path, device.inputs[static_cast<size_t>(AMLCaptureInput::VIDEO)],
-+              device.inputs[static_cast<size_t>(AMLCaptureInput::SCREEN)],
-+              device.shot ? ", 10-bit shots" : "");
-+    devices.push_back(device);
-   }
+-  }
 -  CLog::Log(LOGINFO, "CAMLCapture::{}: video capture on {} input {}, screen input {}", __FUNCTION__,
 -            device.path, device.inputs[static_cast<size_t>(AMLCaptureInput::VIDEO)],
 -            device.inputs[static_cast<size_t>(AMLCaptureInput::SCREEN)]);
 -  return {device};
-+
-+  // placement breaks ties by engine index, so vdin1, the node of a capture alone, is engine 0; the
-+  // others follow in path order, as the directory order varies
-+  std::sort(devices.begin(), devices.end(), [](const AMLCaptureDevice& a, const AMLCaptureDevice& b)
-+            { return a.vdin1 != b.vdin1 ? a.vdin1 : a.path < b.path; });
-+  if (devices.empty())
-+    CLog::Log(LOGINFO, "CAMLCapture::{}: no vdin capture node", __FUNCTION__);
-+  return devices;
+-}
+-
+-const std::vector<AMLCaptureDevice>& FindDevices()
+-{
+-  static const std::vector<AMLCaptureDevice> devices = Discover();
+-  return devices;
++    // placement breaks ties by engine index, so vdin1, the node of a capture alone, is engine 0;
++    // the others follow in path order, as the directory order varies
++    std::sort(devices.begin(), devices.end(),
++              [](const AMLCaptureDevice& a, const AMLCaptureDevice& b)
++              { return a.vdin1 != b.vdin1 ? a.vdin1 : a.path < b.path; });
++    if (devices.empty())
++      CLog::Log(LOGINFO, "CAMLCapture::FindDevices: no vdin capture node");
++    return devices;
++  }();
++  return found;
  }
  
- const std::vector<AMLCaptureDevice>& FindDevices()
+ float GetPeak(const AMLCaptureSource& source, float fallback)
 @@ -0,7 +0,6 @@
    uint32_t m_pixelFormat{V4L2_PIX_FMT_NV12};
    int m_width{0};
@@ -196,8 +224,8 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
          close(dmabuf);
        return false;
      }
--    // vdin1 must not refill the exported buffer once it is queued again
-+    // vdin must not refill the exported buffer once it is queued again
+-    // a stopped stream queues no buffer again, so vdin1 cannot refill the exported one
++    // a stopped stream queues no buffer again, so vdin cannot refill the exported one
      stream.Stop();
      return true;
    };
@@ -249,12 +277,12 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +      refused = !stream;
 +    else
      {
-       // a mode set, a change of our own streams and a shot meanwhile refuse an open too
-       const bool ours =
+       // a mode set meanwhile refuses an open too
+       const bool ours = epoch != m_displayEpoch;
 @@ -0,8 +0,9 @@
        const bool unscheduled = refusal == CStream::Refusal::NO_TURNS;
        CLog::Log(LOGWARNING, "CAMLCapture::{}: {} refused inputs {:#x}: {}", __FUNCTION__,
-                 device.path, inputs, unscheduled ? "no turns" : "no room");
+                 device.path, inputs, unscheduled ? "no turns" : "busy");
 -      // the consumers it was refused for are placed again; without turns the reader's stays
 -      const uint32_t moved = unscheduled ? ~Bit(input) : node.busy;
 +      // the consumers it was refused for are placed again; without turns the reader's stays; a
@@ -264,18 +292,18 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
        {
          if (consumer.engine == static_cast<int>(engine) && (moved & Bit(consumer.input)))
 @@ -0,7 +0,7 @@
-     stream->Return(index);
-     return ok;
-   }
+   unsigned int index = 0;
+   const CStream::Wake wake =
+       stream->Take(input, index) ? CStream::Wake::FRAME : stream->Wait(input, waitMs, index);
 -  // vdin1 stopped the stream without the reader, so the next read opens a new one
 +  // vdin stopped the stream without the reader, so the next read opens a new one
    if (wake == CStream::Wake::LOST)
    {
      {
 @@ -0,10 +0,11 @@
+         stale = TakeStream(engine);
      }
-     for (const auto& old : stale)
-       Close(old);
+     Close(stale);
 -    CLog::Log(LOGWARNING, "CAMLCapture::{}: vdin1 stopped the stream", __FUNCTION__);
 +    CLog::Log(LOGWARNING, "CAMLCapture::{}: vdin stopped the stream on {}", __FUNCTION__,
 +              device.path);
@@ -287,14 +315,14 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    {
      std::lock_guard lock(m_lock);
 @@ -0,7 +0,7 @@
-   bool mapped = !sourcePQ;
+     bool mapped = !sourcePQ;
  
-   // hdr_conversion_ctrl does not follow the DV core, so it is read only without DV; under DV,
--  // vdin1 sees the core3 input in every mode
-+  // vdin sees the core3 input in every mode
-   if (display->aml_get_drmProperty("dv_enable", DRM_MODE_OBJECT_CRTC) == 1 &&
-       display->aml_get_drmProperty("dv_video_on", DRM_MODE_OBJECT_CRTC) == 1)
-   {
+     // hdr_conversion_ctrl does not follow the DV core, so it is read only without DV; under DV,
+-    // vdin1 sees the core3 input in every mode
++    // vdin sees the core3 input in every mode
+     if (display->aml_get_drmProperty("dv_enable", DRM_MODE_OBJECT_CRTC) == 1 &&
+         display->aml_get_drmProperty("dv_video_on", DRM_MODE_OBJECT_CRTC) == 1)
+     {
 diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
 --- a/xbmc/utils/AMLCapture.h
 +++ b/xbmc/utils/AMLCapture.h

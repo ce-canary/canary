@@ -25,8 +25,8 @@ diff --git a/xbmc/guilib/FFmpegImage.cpp b/xbmc/guilib/FFmpegImage.cpp
        CServiceBroker::GetSettingsComponent()->GetAdvancedSettings()->m_imageQualityJpeg;
    tdm.avOutctx->global_quality =
        jpg_output ? quality * FF_QP2LAMBDA : tdm.avOutctx->qmin * FF_QP2LAMBDA;
-+  // deflate dominates the encode of a capture; level 1 on the up filter trades
-+  // 9 to 15 % more size for most of the time
++  // deflate dominates the encode of a capture, and level 1 on the up filter saves most of it for
++  // a slightly larger file
 +  if (opaque && !jpg_output)
 +  {
 +    tdm.avOutctx->compression_level = 1;

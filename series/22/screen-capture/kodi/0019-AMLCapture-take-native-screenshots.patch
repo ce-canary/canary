@@ -9,18 +9,18 @@ vdin1 can give the video at the output size in 10 bits.
 ---
  .../resources/strings.po                      |  20 ++
  system/settings/settings.xml                  |  12 +
- .../HwDecRender/RendererAML.cpp               |  22 +-
+ .../HwDecRender/RendererAML.cpp               |  28 +-
  xbmc/interfaces/builtins/GUIBuiltins.cpp      |  17 +-
  xbmc/rendering/capture/CapturePixels.h        |   5 +
  xbmc/rendering/capture/CaptureTypes.h         |   4 +
  xbmc/settings/Settings.h                      |   1 +
- xbmc/utils/AMLCapture.cpp                     | 299 ++++++++++++++++--
- xbmc/utils/AMLCapture.h                       |  35 +-
- xbmc/utils/AMLCaptureConvert.cpp              | 275 +++++++++++++++-
- xbmc/utils/AMLCaptureConvert.h                |  17 +
- xbmc/utils/Screenshot.cpp                     |  67 ++--
+ xbmc/utils/AMLCapture.cpp                     | 279 ++++++++++++++++--
+ xbmc/utils/AMLCapture.h                       |  35 ++-
+ xbmc/utils/AMLCaptureConvert.cpp              | 237 ++++++++++++++-
+ xbmc/utils/AMLCaptureConvert.h                |  17 ++
+ xbmc/utils/Screenshot.cpp                     |  67 +++--
  xbmc/utils/Screenshot.h                       |   9 +-
- 13 files changed, 725 insertions(+), 58 deletions(-)
+ 13 files changed, 672 insertions(+), 59 deletions(-)
 
 diff --git a/addons/resource.language.en_gb/resources/strings.po b/addons/resource.language.en_gb/resources/strings.po
 --- a/addons/resource.language.en_gb/resources/strings.po
@@ -116,14 +116,19 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b
    video.width = spec.width ? static_cast<int>(spec.width)
                             : std::max(2, static_cast<int>(video.rect.Width() * captureWidth));
    video.height = spec.height ? static_cast<int>(spec.height)
-@@ -0,8 +0,12 @@
+@@ -0,8 +0,16 @@
  
  bool CRendererAML::CompositeVideoCapture(KODI::RENDERING::CAPTURE::CaptureResult& result)
  {
-+  // with no video presented a native screenshot is the GUI readback, which loses nothing
-   if (m_capture && m_capture->IsPresented())
+-  if (m_capture && m_capture->IsPresented())
++  using KODI::RENDERING::CAPTURE::CaptureScreenshot;
++
++  // with no video on screen a native screenshot is the GUI readback, which loses nothing
++  const CaptureScreenshot shot = GetScreenshotType(result.screenshot);
++  if (m_capture && m_capture->IsPresented() &&
++      (shot != CaptureScreenshot::NATIVE || !m_capture->GetVisibleRect().IsEmpty()))
 +  {
-+    result.screenshot = GetScreenshotType(result.screenshot);
++    result.screenshot = shot;
      m_capture->CreateCompositePixels(result);
 +  }
    return true;
@@ -293,35 +298,6 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  AMLCaptureDevice Discover()
  {
    AMLCaptureDevice device;
-@@ -0,6 +0,28 @@
-   result.color.range = AVCOL_RANGE_JPEG;
- }
- 
-+ImageColorMetadata GetNativeColor(AMLCaptureSignal signal)
-+{
-+  ImageColorMetadata color;
-+  switch (CAMLCaptureConvert::GetNativeTransfer(signal))
-+  {
-+    case AMLCaptureCoding::Transfer::PQ:
-+      color.primaries = AVCOL_PRI_BT2020;
-+      color.transfer = AVCOL_TRC_SMPTE2084;
-+      break;
-+    case AMLCaptureCoding::Transfer::HLG:
-+      color.primaries = AVCOL_PRI_BT2020;
-+      color.transfer = AVCOL_TRC_ARIB_STD_B67;
-+      break;
-+    default:
-+      color.primaries = AVCOL_PRI_BT709;
-+      color.transfer = AVCOL_TRC_BT709;
-+      break;
-+  }
-+  color.range = AVCOL_RANGE_JPEG;
-+  return color;
-+}
-+
- class CAMLVideoPixels : public ICapturePixels
- {
- public:
 @@ -0,6 +0,8 @@
        m_streamWidth(streamWidth),
        m_streamHeight(streamHeight)
@@ -331,7 +307,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
    }
  
    const uint8_t* Lock() override
-@@ -0,7 +0,19 @@
+@@ -0,7 +0,34 @@
  
      const auto session = m_session.lock();
      if (!session)
@@ -342,42 +318,37 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
        return nullptr;
 +    }
 +
++    // the visible video of a native shot at the shot's size, which only the read knows
 +    if (m_spec.shot == CaptureScreenshot::NATIVE)
 +    {
-+      m_buffer = ReadNative(*session);
++      AMLCaptureShotFrame shot;
++      const bool read = session->ReadShot(m_spec.shot, m_shotWidth, m_shotHeight, shot);
 +      m_lease.reset();
++      if (!read)
++        return nullptr;
++
++      const AMLCaptureImage video = CAMLCapture::Crop(shot.frame.image, m_spec.rect);
++      const int height = video.height * shot.height / shot.frame.image.height;
++      m_buffer =
++          std::make_unique_for_overwrite<uint8_t[]>(static_cast<size_t>(video.width) * height * 6);
++      const AMLCaptureImage dst = AMLCaptureImage::Packed(AV_PIX_FMT_RGB48BE, video.width, height,
++                                                          m_buffer.get(), video.width * 6);
++      const bool ok = CAMLCaptureConvert::ConvertNative(video, shot.frame.color, dst);
++      m_native = {ok, shot.frame.color, video.width, height};
++      if (!ok)
++        m_buffer.reset();
 +      return m_buffer.get();
 +    }
  
      // a standard screenshot is the rows of an 8-bit PNG
      const bool rgb = m_spec.shot == CaptureScreenshot::STANDARD;
-@@ -0,15 +0,40 @@
+@@ -0,15 +0,20 @@
      return m_buffer.get();
    }
  
 +  bool Describe(CaptureResult& result) const override { return m_native.Describe(result); }
 +
  private:
-+  // the visible video of a native shot at the shot's size, which only the read knows
-+  std::unique_ptr<uint8_t[]> ReadNative(CAMLCapture& session)
-+  {
-+    AMLCaptureShotFrame shot;
-+    if (!session.ReadShot(m_spec.shot, m_shotWidth, m_shotHeight, shot))
-+      return {};
-+
-+    const AMLCaptureImage video = CAMLCapture::Crop(shot.frame.image, m_spec.rect);
-+    const int height = video.height * shot.height / shot.frame.image.height;
-+    auto buffer =
-+        std::make_unique_for_overwrite<uint8_t[]>(static_cast<size_t>(video.width) * height * 6);
-+    const AMLCaptureImage dst = AMLCaptureImage::Packed(AV_PIX_FMT_RGB48BE, video.width, height,
-+                                                        buffer.get(), video.width * 6);
-+    const bool ok = CAMLCaptureConvert::ConvertNative(video, shot.frame.color, dst);
-+    m_native = {ok, shot.frame.color, video.width, height};
-+    if (!ok)
-+      return {};
-+    return buffer;
-+  }
-+
    std::weak_ptr<CAMLCapture> m_session;
    std::shared_ptr<void> m_lease;
    AMLCaptureVideoSpec m_spec;
@@ -405,7 +376,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
      m_read = true;
  
 -    const CScopedCapturePixels guiPixels(*m_gui.pixels);
-+    // read once; the encode that follows is the peak
++    // freed before the encode, where memory peaks
 +    const std::shared_ptr<ICapturePixels> readback = std::move(m_gui.pixels);
 +    const CScopedCapturePixels guiPixels(*readback);
      const int width = static_cast<int>(m_gui.width);
@@ -578,7 +549,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  };
  
  class CAMLLivePixels : public ICapturePixels
-@@ -0,12 +0,29 @@
+@@ -0,12 +0,34 @@
  
  void CAMLCapture::GetCaptureSize(int& width, int& height)
  {
@@ -608,7 +579,12 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +  result.height = static_cast<unsigned int>(height);
 +  result.stride = width * 6;
 +  result.format = AV_PIX_FMT_RGB48BE;
-+  result.color = GetNativeColor(color.signal);
++  const AMLCaptureCoding::Transfer transfer = CAMLCaptureConvert::GetNativeTransfer(color.signal);
++  const bool pq = transfer == AMLCaptureCoding::Transfer::PQ;
++  const bool hlg = transfer == AMLCaptureCoding::Transfer::HLG;
++  result.color.primaries = pq || hlg ? AVCOL_PRI_BT2020 : AVCOL_PRI_BT709;
++  result.color.transfer = pq ? AVCOL_TRC_SMPTE2084 : hlg ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_BT709;
++  result.color.range = AVCOL_RANGE_JPEG;
 +  result.displayMapped = color.displayMapped;
 +  return true;
  }
@@ -659,12 +635,13 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
  
    // close the shot stream whatever leases remain
    std::shared_ptr<CStream> stream;
-@@ -0,8 +0,13 @@
+@@ -0,9 +0,14 @@
    }
  
    if (!ok)
 +  {
-     CLog::Log(LOGWARNING, "CAMLCapture::{}: no 10-bit frame at {}x{}", __FUNCTION__, width, height);
+     CLog::Log(IsPresented() ? LOGWARNING : LOGDEBUG, "CAMLCapture::{}: no 10-bit frame at {}x{}",
+               __FUNCTION__, width, height);
 -  return ok;
 +    return false;
 +  }
@@ -695,7 +672,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
        if (continuousInput != input || pixelFormat != V4L2_PIX_FMT_NV12)
 @@ -0,7 +0,7 @@
        std::unique_lock lock(m_lock);
-       m_closed.wait(lock, [this] { return m_closing == 0; });
+       m_streamsChanged.wait(lock, [this] { return m_closing == 0; });
        if (!CanRead(input))
 -        return false;
 +        return Unreadable(logCause);
@@ -718,7 +695,7 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
      m_stream = stream;
    }
  
-@@ -0,6 +0,19 @@
+@@ -0,8 +0,23 @@
      return false;
    }
    // vdin1 gives no frames while the output is muted, so a stream stays open through silence
@@ -733,49 +710,53 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +      return false;
 +    }
 +  }
-+  if (logCause)
-+    CLog::Log(LOGWARNING, "CAMLCapture::{}: stream stopped", __FUNCTION__);
-   return false;
- }
+   if (wake != CStream::Wake::FRAME)
++  {
++    if (logCause)
++      CLog::Log(LOGWARNING, "CAMLCapture::{}: stream stopped", __FUNCTION__);
+     return false;
++  }
  
+   AMLCaptureFrame frame;
+   AMLCaptureColor& color = frame.color;
 @@ -0,6 +0,7 @@
-         if (display->aml_get_drmProperty("dv_ll_policy", DRM_MODE_OBJECT_CRTC) >= DV_LL_YUV422)
-         {
-           color.signal = AMLCaptureSignal::DV_LL;
+           if (display->aml_get_drmProperty("dv_ll_policy", DRM_MODE_OBJECT_CRTC) >= DV_LL_YUV422)
+           {
+             color.signal = AMLCaptureSignal::DV_LL;
++            color.displayMapped = true;
+             mapped = true;
+           }
+           else
+@@ -0,11 +0,13 @@
+           break;
+         case DvMode::HDR10:
+           color.signal = AMLCaptureSignal::DV_HDR10;
 +          color.displayMapped = true;
            mapped = true;
-         }
-         else
-@@ -0,11 +0,13 @@
-         break;
-       case DvMode::HDR10:
-         color.signal = AMLCaptureSignal::DV_HDR10;
-+        color.displayMapped = true;
-         mapped = true;
-         break;
-       case DvMode::SDR10:
-       case DvMode::SDR8:
-         color.signal = AMLCaptureSignal::DV_SDR;
-+        color.displayMapped = true;
-         break;
-       default:
-         if (sourcePQ)
+           break;
+         case DvMode::SDR10:
+         case DvMode::SDR8:
+           color.signal = AMLCaptureSignal::DV_SDR;
++          color.displayMapped = true;
+           break;
+         default:
+           if (sourcePQ)
 @@ -0,12 +0,15 @@
-       case HdrOutput::HDR10PLUS:
-       case HdrOutput::CUVA_HDR:
-         color.signal = AMLCaptureSignal::PQ;
-+        color.displayMapped = !sourcePQ;
-         break;
-       case HdrOutput::HLG:
-       case HdrOutput::CUVA_HLG:
-         color.signal = AMLCaptureSignal::HLG;
-+        color.displayMapped = sourcePQ;
-         break;
-       default:
-+        color.displayMapped = sourcePQ || sourceHLG;
-         break;
+         case HdrOutput::HDR10PLUS:
+         case HdrOutput::CUVA_HDR:
+           color.signal = AMLCaptureSignal::PQ;
++          color.displayMapped = !sourcePQ;
+           break;
+         case HdrOutput::HLG:
+         case HdrOutput::CUVA_HLG:
+           color.signal = AMLCaptureSignal::HLG;
++          color.displayMapped = sourcePQ;
+           break;
+         default:
++          color.displayMapped = sourcePQ || sourceHLG;
+           break;
+       }
      }
-   }
 @@ -0,8 +0,12 @@
      coding.transfer = AMLCaptureCoding::Transfer::PQ;
    else if (transfer == AVCOL_TRC_ARIB_STD_B67)
@@ -789,8 +770,8 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +               : CGuiCompositeShaderGLES::PeakFromPQCode(winSystem->GetGuiSdrPeakLuminance());
 +  coding.whiteNits = white * PQ_PEAK_NITS;
  
-   const bool rgb = result.screenshot == CaptureScreenshot::STANDARD;
    result.pixels = std::make_shared<CAMLCompositePixels>(weak_from_this(), Lease(), result, coding,
+                                                         GetVisibleRect());
 diff --git a/xbmc/utils/AMLCapture.h b/xbmc/utils/AMLCapture.h
 --- a/xbmc/utils/AMLCapture.h
 +++ b/xbmc/utils/AMLCapture.h
@@ -935,62 +916,10 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
    std::vector<float> linearToSrgbLog = MakeLogTable(LinearToSrgb);
    std::vector<float> hlgToScene = MakeTable(TABLE_STEPS, HlgToScene);
    std::vector<float> hlgSystemGain = MakeLogTable(HlgSystemGain);
-@@ -0,6 +0,116 @@
+@@ -0,11 +0,44 @@
    Apply(BT2100_LMS_TO_RGB, lms, linear);
  }
  
-+void HlgToLinear(const float hlg[3], const Tables& tables, float out[3])
-+{
-+  float scene[3];
-+  for (int c = 0; c < 3; c++)
-+    scene[c] = Lookup(tables.hlgToScene, hlg[c]);
-+  const float luma =
-+      BT2020_KR * scene[0] + (1 - BT2020_KR - BT2020_KB) * scene[1] + BT2020_KB * scene[2];
-+  const double gain = luma > 0 ? HlgSystemGain(luma) : 0.0;
-+  for (int c = 0; c < 3; c++)
-+    out[c] = static_cast<float>(static_cast<double>(scene[c]) * gain);
-+}
-+
-+void LinearToHlg(const float linear[3], float out[3])
-+{
-+  double v[3];
-+  for (int c = 0; c < 3; c++)
-+    v[c] = static_cast<double>(std::max(linear[c], 0.0f));
-+  const double gain = HlgInverseGain(static_cast<double>(BT2020_KR) * v[0] +
-+                                     static_cast<double>(1 - BT2020_KR - BT2020_KB) * v[1] +
-+                                     static_cast<double>(BT2020_KB) * v[2]);
-+  for (int c = 0; c < 3; c++)
-+    out[c] = static_cast<float>(SceneToHlg(v[c] * gain));
-+}
-+
-+void SdrToLinear(float whiteNits, const Tables& tables, float v[3])
-+{
-+  float linear[3];
-+  for (int c = 0; c < 3; c++)
-+    linear[c] = static_cast<float>(static_cast<double>(Lookup(tables.srgbToLinear, v[c])) *
-+                                   static_cast<double>(whiteNits) / PQ_PEAK_NITS);
-+  Apply(BT709_TO_BT2020, linear, v);
-+}
-+
-+void HdrToLinear(AMLCaptureCoding::Transfer transfer, const Tables& tables, float v[3])
-+{
-+  switch (transfer)
-+  {
-+    case AMLCaptureCoding::Transfer::PQ:
-+      for (int c = 0; c < 3; c++)
-+        v[c] = Lookup(tables.pqToLinear, v[c]);
-+      break;
-+    case AMLCaptureCoding::Transfer::HLG:
-+    {
-+      const float hlg[3] = {v[0], v[1], v[2]};
-+      HlgToLinear(hlg, tables, v);
-+      break;
-+    }
-+    default:
-+      break;
-+  }
-+}
-+
 +// Y'CbCr to R'G'B' in 16-bit codes, the spans folded into the coefficients
 +struct YccCoefficients
 +{
@@ -1017,11 +946,11 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 +  return out;
 +}
 +
-+uint16_t ClampTo16(float code)
-+{
-+  return static_cast<uint16_t>(std::clamp(code, 0.0f, 65535.0f) + 0.5f);
-+}
-+
+ uint16_t ClampTo16(float code)
+ {
+   return static_cast<uint16_t>(std::clamp(code, 0.0f, 65535.0f) + 0.5f);
+ }
+ 
 +uint16_t ToBigEndian(uint16_t code)
 +{
 +  if constexpr (std::endian::native == std::endian::little)
@@ -1029,57 +958,10 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 +  return code;
 +}
 +
-+void YccRowToRgb(const uint16_t* y,
-+                 const uint16_t* cb,
-+                 const uint16_t* cr,
-+                 int width,
-+                 const YccCoefficients& k,
-+                 uint16_t* __restrict out)
-+{
-+  const float black = LIMITED_BLACK * CODE_SCALE_8_TO_16;
-+  const float zero = LIMITED_CHROMA_ZERO * CODE_SCALE_8_TO_16;
-+  for (int x = 0; x < width; x++, out += 3)
-+  {
-+    const float luma = k.y * (y[x] - black);
-+    const float b = cb[x] - zero;
-+    const float r = cr[x] - zero;
-+    out[0] = ToBigEndian(ClampTo16(luma + k.rCr * r));
-+    out[1] = ToBigEndian(ClampTo16(luma + k.gCb * b + k.gCr * r));
-+    out[2] = ToBigEndian(ClampTo16(luma + k.bCb * b));
-+  }
-+}
-+
  // a row of pixels as three planes of floats, which each step converts in place
  using Planes = std::array<float*, 3>;
  
-@@ -0,6 +0,26 @@
-   }
- }
- 
-+// Dolby Vision decoded to PQ BT.2020
-+void IctcpRowToPQ(const uint16_t* y,
-+                  const uint16_t* cb,
-+                  const uint16_t* cr,
-+                  int width,
-+                  const Tables& tables,
-+                  uint16_t* __restrict out)
-+{
-+  const float* eotf = tables.pqToLinear.data();
-+  const float eotfSteps = static_cast<float>(tables.pqToLinear.size() - 2);
-+  const float* oetf = tables.linearToPQLog.data();
-+  for (int x = 0; x < width; x++, out += 3)
-+  {
-+    float linear[3];
-+    IctcpToLinear(y[x], cb[x], cr[x], eotf, eotfSteps, linear);
-+    for (int c = 0; c < 3; c++)
-+      out[c] = ToBigEndian(ClampTo16(LookupLog(oetf, linear[c]) * 65535));
-+  }
-+}
-+
- void HlgRowToLinear(const Tables& tables, const Planes& p, int width)
- {
-   for (float* v : p)
-@@ -0,6 +0,126 @@
+@@ -0,6 +0,185 @@
    return true;
  }
  
@@ -1093,12 +975,12 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 +
 +  // the signal's own R'G'B'; Dolby Vision has none, so it is coded PQ
 +  bool ictcp = false;
-+  YccCoefficients coefficients;
++  YccCoefficients k;
 +  switch (color.signal)
 +  {
 +    case AMLCaptureSignal::PQ:
 +    case AMLCaptureSignal::HLG:
-+      coefficients = MakeYccCoefficients(BT2020_KR, BT2020_KB);
++      k = MakeYccCoefficients(BT2020_KR, BT2020_KB);
 +      break;
 +    case AMLCaptureSignal::DV_TV_LED:
 +    case AMLCaptureSignal::DV_LL:
@@ -1108,24 +990,47 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 +      break;
 +    case AMLCaptureSignal::SDR:
 +    default:
-+      coefficients = MakeYccCoefficients(BT709_KR, BT709_KB);
++      k = MakeYccCoefficients(BT709_KR, BT709_KB);
 +      break;
 +  }
 +
 +  const int width = dst.width;
 +  const auto yuv = std::make_unique_for_overwrite<uint16_t[]>(static_cast<std::size_t>(width) * 3);
 +  uint16_t* luma = yuv.get();
++  uint16_t* cb = luma + width;
++  uint16_t* cr = cb + width;
++  const float black = LIMITED_BLACK * CODE_SCALE_8_TO_16;
++  const float zero = LIMITED_CHROMA_ZERO * CODE_SCALE_8_TO_16;
 +  const Tables& tables = GetTables();
++  const float* eotf = tables.pqToLinear.data();
++  const float eotfSteps = static_cast<float>(tables.pqToLinear.size() - 2);
++  const float* oetf = tables.linearToPQLog.data();
 +  for (int y = 0; y < dst.height; y++)
 +  {
 +    // the rows of a field repeat, which keeps the signal's values
-+    UnpackFullPackRow(src, y * src.height / dst.height, luma, luma + width, luma + 2 * width);
-+    uint16_t* out =
++    UnpackFullPackRow(src, y * src.height / dst.height, luma, cb, cr);
++    uint16_t* __restrict out =
 +        reinterpret_cast<uint16_t*>(dst.data[0] + static_cast<std::ptrdiff_t>(y) * dst.linesize[0]);
 +    if (ictcp)
-+      IctcpRowToPQ(luma, luma + width, luma + 2 * width, width, tables, out);
-+    else
-+      YccRowToRgb(luma, luma + width, luma + 2 * width, width, coefficients, out);
++    {
++      for (int x = 0; x < width; x++, out += 3)
++      {
++        float linear[3];
++        IctcpToLinear(luma[x], cb[x], cr[x], eotf, eotfSteps, linear);
++        for (int c = 0; c < 3; c++)
++          out[c] = ToBigEndian(ClampTo16(LookupLog(oetf, linear[c]) * 65535));
++      }
++      continue;
++    }
++    for (int x = 0; x < width; x++, out += 3)
++    {
++      const float l = k.y * (luma[x] - black);
++      const float b = cb[x] - zero;
++      const float r = cr[x] - zero;
++      out[0] = ToBigEndian(ClampTo16(l + k.rCr * r));
++      out[1] = ToBigEndian(ClampTo16(l + k.gCb * b + k.gCr * r));
++      out[2] = ToBigEndian(ClampTo16(l + k.bCb * b));
++    }
 +  }
 +  return true;
 +}
@@ -1154,28 +1059,64 @@ diff --git a/xbmc/utils/AMLCaptureConvert.cpp b/xbmc/utils/AMLCaptureConvert.cpp
 +                                float out[3])
 +{
 +  const Tables& tables = GetTables();
-+  float v[3] = {in[0], in[1], in[2]};
-+  if (from.transfer == AMLCaptureCoding::Transfer::SDR)
-+    SdrToLinear(from.whiteNits, tables, v);
-+  else
-+    HdrToLinear(from.transfer, tables, v);
++  // BT.2020 at 1.0 for the PQ peak
++  float linear[3];
++  switch (from.transfer)
++  {
++    case AMLCaptureCoding::Transfer::PQ:
++      for (int c = 0; c < 3; c++)
++        linear[c] = Lookup(tables.pqToLinear, in[c]);
++      break;
++    case AMLCaptureCoding::Transfer::HLG:
++    {
++      float scene[3];
++      for (int c = 0; c < 3; c++)
++        scene[c] = Lookup(tables.hlgToScene, in[c]);
++      const float luma =
++          BT2020_KR * scene[0] + (1 - BT2020_KR - BT2020_KB) * scene[1] + BT2020_KB * scene[2];
++      const double gain = luma > 0 ? HlgSystemGain(luma) : 0.0;
++      for (int c = 0; c < 3; c++)
++        linear[c] = static_cast<float>(static_cast<double>(scene[c]) * gain);
++      break;
++    }
++    case AMLCaptureCoding::Transfer::SDR:
++    default:
++    {
++      float rgb[3];
++      for (int c = 0; c < 3; c++)
++        rgb[c] = static_cast<float>(static_cast<double>(Lookup(tables.srgbToLinear, in[c])) *
++                                    static_cast<double>(from.whiteNits) / PQ_PEAK_NITS);
++      Apply(BT709_TO_BT2020, rgb, linear);
++      break;
++    }
++  }
 +
 +  switch (to.transfer)
 +  {
 +    case AMLCaptureCoding::Transfer::PQ:
 +      for (int c = 0; c < 3; c++)
-+        out[c] = LookupRoot(tables.linearToPQ, v[c]);
++        out[c] = LookupRoot(tables.linearToPQ, linear[c]);
 +      break;
 +    case AMLCaptureCoding::Transfer::HLG:
-+      LinearToHlg(v, out);
++    {
++      double v[3];
++      for (int c = 0; c < 3; c++)
++        v[c] = static_cast<double>(std::max(linear[c], 0.0f));
++      const double gain = HlgInverseGain(static_cast<double>(BT2020_KR) * v[0] +
++                                         static_cast<double>(1 - BT2020_KR - BT2020_KB) * v[1] +
++                                         static_cast<double>(BT2020_KB) * v[2]);
++      for (int c = 0; c < 3; c++)
++        out[c] = static_cast<float>(SceneToHlg(v[c] * gain));
 +      break;
++    }
 +    case AMLCaptureCoding::Transfer::SDR:
 +    default:
 +    {
++      float rgb[3];
 +      for (int c = 0; c < 3; c++)
-+        v[c] = static_cast<float>(static_cast<double>(v[c]) * PQ_PEAK_NITS /
-+                                  static_cast<double>(to.whiteNits));
-+      Apply(BT2020_TO_BT709, v, out);
++        rgb[c] = static_cast<float>(static_cast<double>(linear[c]) * PQ_PEAK_NITS /
++                                    static_cast<double>(to.whiteNits));
++      Apply(BT2020_TO_BT709, rgb, out);
 +      for (int c = 0; c < 3; c++)
 +        out[c] = LookupRoot(tables.linearToSrgb, out[c]);
 +      break;
@@ -1222,9 +1163,9 @@ diff --git a/xbmc/utils/AMLCaptureConvert.h b/xbmc/utils/AMLCaptureConvert.h
                 const AMLCaptureImage* gui = nullptr,
                 const AMLCaptureImage* sdr = nullptr);
  
-+  //! Unpack the full pack src to dst, an AV_PIX_FMT_RGB48BE image of the same size, in the
-+  //! signal's own coding without the tonemap: SDR, PQ and HLG as vdin holds them, Dolby Vision
-+  //! decoded to PQ BT.2020.
++  //! Unpack the full pack src to dst, an AV_PIX_FMT_RGB48BE image of its width, in the signal's own
++  //! coding without the tonemap: SDR, PQ and HLG as vdin holds them, Dolby Vision decoded to PQ
++  //! BT.2020. dst may have more rows, which repeat those of a field.
 +  static bool ConvertNative(const AMLCaptureImage& src,
 +                            const AMLCaptureColor& color,
 +                            const AMLCaptureImage& dst);

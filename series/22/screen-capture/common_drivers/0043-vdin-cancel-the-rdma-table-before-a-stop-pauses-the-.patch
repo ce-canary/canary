@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 27 Dec 2026 21:54:31 -0600
+Subject: [PATCH] vdin: cancel the rdma table before a stop pauses the write
+
+A stop pauses the write at its start and cancels the table of the last
+interrupt at its end. The next vsync can run that table in between. It
+enables the write again, and vdin writes to a buffer that is about to be
+released.
+---
+ drivers/media/vin/tvin/vdin/vdin_drv.c | 7 +++----
+ 1 file changed, 3 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdin/vdin_drv.c
+--- a/drivers/media/vin/tvin/vdin/vdin_drv.c
++++ b/drivers/media/vin/tvin/vdin/vdin_drv.c
+@@ -0,6 +0,9 @@
+ 	vdin_frame_lock_check(devp, 0);
+ 
+ 	disable_irq(devp->irq);
++#ifdef CONFIG_AMLOGIC_MEDIA_RDMA
++	rdma_clear(devp->rdma_handle);
++#endif
+ 	if (cpu_after_eq(MESON_CPU_MAJOR_ID_TM2) && devp->index == 0 &&
+ 	    devp->vpu_crash_irq > 0)
+ 		disable_irq(devp->vpu_crash_irq);
+@@ -0,10 +0,6 @@
+ 	/*		       VPU_VIU_VDIN0,*/
+ 	/*		       VPU_MEM_POWER_DOWN);*/
+ 	vdin_vpu_clk_mem_pd(devp, 0);
+-	//TBD: rdma_clear move to the below of disable_irq(devp->irq);
+-#ifdef CONFIG_AMLOGIC_MEDIA_RDMA
+-	rdma_clear(devp->rdma_handle);
+-#endif
+ 	/* a pending schedule dies with the stream; the frontend keeps its
+ 	 * writer until the disarm below
+ 	 */

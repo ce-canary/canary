@@ -115,7 +115,7 @@ diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/Vide
 --- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
 +++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
 @@ -0,9 +0,10 @@
-   void          SendInputEnd();
+   void          SetDrain(bool drain, bool inputEnd);
    bool          IsInputEnded() const { return m_inputEndSent; }
    void          SetDoviZeroLevel5(bool value);
 -  void          SetHevcMvPair(int doubleWriteMode, int pocOffset)

@@ -15,19 +15,18 @@ picture in a corner, and a capture of the screen shows it too.
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
-@@ -0,7 +0,10 @@
-       }
-       if (setVideoRect)
-         amli->m_amlCodec->SetVideoRect(m_sourceRect, m_destRect);
--      m_prevCodec = amli->m_amlCodec;
-+      {
-+        std::lock_guard<std::mutex> lock(m_pendingGeometryLock);
-+        m_prevCodec = amli->m_amlCodec;
-+      }
-       std::shared_ptr<CAMLCodec> codec = std::move(amli->m_amlCodec); //Mark frame as processed
-       m_prevVPts = pts;
-       return codec;
-@@ -0,6 +0,18 @@
+@@ -0,13 +0,28 @@
+     }
+     if (setVideoRect)
+       PlaceVideo(*amli->m_amlCodec);
+-    m_prevCodec = amli->m_amlCodec;
++    {
++      std::lock_guard<std::mutex> lock(m_pendingGeometryLock);
++      m_prevCodec = amli->m_amlCodec;
++    }
+     std::shared_ptr<CAMLCodec> codec = std::move(amli->m_amlCodec); //Mark frame as processed
+     return codec;
+   }
    return nullptr;
  }
  
@@ -43,12 +42,12 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b
 +  m_pendingGeometry = m_prevCodec.lock();
 +}
 +
- void CRendererAML::RenderUpdate(int index, int index2, bool clear, unsigned int flags, unsigned int alpha)
+ void CRendererAML::PlaceVideo(CAMLCodec& codec)
+ {
+   codec.SetVideoRect(m_sourceRect, m_destRect);
+@@ -0,17 +0,16 @@
  {
    ManageRenderArea();
-@@ -0,17 +0,16 @@
-     m_captureRect = m_destRect;
-   }
  
 -  if (m_vsyncPresent)
 +  std::shared_ptr<CAMLCodec> codec;
@@ -59,13 +58,13 @@ diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b
 -      codec.swap(m_pendingGeometry);
 -    }
 -    if (codec && codec->IsOpen())
--      codec->SetVideoRect(m_sourceRect, m_destRect);
+-      PlaceVideo(*codec);
 -    return;
 +    std::lock_guard<std::mutex> lock(m_pendingGeometryLock);
 +    codec.swap(m_pendingGeometry);
    }
 +  if (codec && codec->IsOpen())
-+    codec->SetVideoRect(m_sourceRect, m_destRect);
++    PlaceVideo(*codec);
 +
 +  if (m_vsyncPresent)
 +    return;

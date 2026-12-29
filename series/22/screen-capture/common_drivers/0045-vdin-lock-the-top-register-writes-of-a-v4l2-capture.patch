@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 27 Dec 2026 21:56:00 -0600
+Subject: [PATCH] vdin: lock the top register writes of a v4l2 capture
+
+The reset and the output route of vdin0 and vdin1 are bits of the same
+registers. A v4l2 capture that starts or stops reads such a register,
+changes its own bits and writes it back. When a capture on the other
+vdin does so at the same time, one change is lost. That vdin stays in
+reset or without a route to its memory, and gives no frames.
+---
+ drivers/media/vin/tvin/vdin/vdin_afbce.c |  8 ++---
+ drivers/media/vin/tvin/vdin/vdin_ctl.c   | 44 +++++++++++++++---------
+ drivers/media/vin/tvin/vdin/vdin_ctl.h   |  1 +
+ drivers/media/vin/tvin/vdin/vdin_hdr.c   |  8 ++---
+ 4 files changed, 37 insertions(+), 24 deletions(-)
+
+diff --git a/drivers/media/vin/tvin/vdin/vdin_afbce.c b/drivers/media/vin/tvin/vdin/vdin_afbce.c
+--- a/drivers/media/vin/tvin/vdin/vdin_afbce.c
++++ b/drivers/media/vin/tvin/vdin/vdin_afbce.c
+@@ -0,10 +0,10 @@
+ 		W_VCBUS_BIT(AFBCE_ENABLE, 0, AFBCE_EN_BIT, AFBCE_EN_WID);
+ 
+ 		if (cpu_after_eq(MESON_CPU_MAJOR_ID_TM2)) {
+-			W_VCBUS_BIT(VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN0_NOR,
+-				    MIF0_OUT_SEL_BIT, VDIN_REORDER_SEL_WID);
+-			W_VCBUS_BIT(VDIN_TOP_DOUBLE_CTRL, WR_SEL_DIS,
+-				    AFBCE_OUT_SEL_BIT, VDIN_REORDER_SEL_WID);
++			vdin_top_wr_bits(VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN0_NOR,
++				MIF0_OUT_SEL_BIT, VDIN_REORDER_SEL_WID);
++			vdin_top_wr_bits(VDIN_TOP_DOUBLE_CTRL, WR_SEL_DIS,
++				AFBCE_OUT_SEL_BIT, VDIN_REORDER_SEL_WID);
+ 
+ 			/* axi write protection
+ 			 * for HDMI cable plug/unplug crash issue
+diff --git a/drivers/media/vin/tvin/vdin/vdin_ctl.c b/drivers/media/vin/tvin/vdin/vdin_ctl.c
+--- a/drivers/media/vin/tvin/vdin/vdin_ctl.c
++++ b/drivers/media/vin/tvin/vdin/vdin_ctl.c
+@@ -0,6 +0,18 @@
+ #endif
+ }
+ 
++static DEFINE_SPINLOCK(vdin_top_lock);
++
++/* the top registers hold bits of both vdins, which start and stop on their own */
++void vdin_top_wr_bits(u32 reg, u32 value, u32 start, u32 len)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&vdin_top_lock, flags);
++	wr_bits(0, reg, value, start, len);
++	spin_unlock_irqrestore(&vdin_top_lock, flags);
++}
++
+ void vdin_pause_mif_write(struct vdin_dev_s *devp, unsigned int rdma_enable)
+ {
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+@@ -0,9 +0,9 @@
+ 	if (devp->double_wr) {
+ 		if (devp->index == 0) {
+ 			/* vdin0 normal->afbce, small->mif0 */
+-			wr_bits(0, VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN0_NOR,
++			vdin_top_wr_bits(VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN0_NOR,
+ 				AFBCE_OUT_SEL_BIT, VDIN_REORDER_SEL_WID);
+-			wr_bits(0, VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN0_SML,
++			vdin_top_wr_bits(VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN0_SML,
+ 				MIF0_OUT_SEL_BIT, VDIN_REORDER_SEL_WID);
+ 			/* enable both channel for double wr */
+ 			/*wr(0, VDIN_LFIFO_CTRL, 0xc0060f00);*/
+@@ -0,19 +0,19 @@
+ 
+ 		if (devp->index == 0) {
+ 			/* vdin0 normal->mif0 */
+-			wr_bits(0, VDIN_TOP_DOUBLE_CTRL, WR_SEL_DIS,
++			vdin_top_wr_bits(VDIN_TOP_DOUBLE_CTRL, WR_SEL_DIS,
+ 				AFBCE_OUT_SEL_BIT, VDIN_REORDER_SEL_WID);
+-			wr_bits(0, VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN0_NOR,
++			vdin_top_wr_bits(VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN0_NOR,
+ 				MIF0_OUT_SEL_BIT, VDIN_REORDER_SEL_WID);
+ 			wr(offset, VDIN_HDR2_MATRIXI_EN_CTRL, 0);
+ 		} else {
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+ 			if (devp->dtdata->hw_ver == VDIN_HW_T7)
+-				wr_bits(0, VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN1_SML,
++				vdin_top_wr_bits(VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN1_SML,
+ 					MIF1_OUT_SEL_BIT, VDIN_REORDER_SEL_WID);
+ 			else
+ #endif
+-				wr_bits(0, VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN1_NOR,
++				vdin_top_wr_bits(VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN1_NOR,
+ 					MIF1_OUT_SEL_BIT, VDIN_REORDER_SEL_WID);
+ 		}
+ 	}
+@@ -0,9 +0,9 @@
+ 	if (is_meson_txhd2_cpu()) {
+ 		wr(offset, VDIN_ASFIFO_CTRL1, 0x80e4);
+ 		if (devp->vdin_function_sel & VDIN_MUX_VDIN0_HIST)
+-			wr_bits(0, VDIN_TOP_MISC, 1, 24, 1);
++			vdin_top_wr_bits(VDIN_TOP_MISC, 1, 24, 1);
+ 		else
+-			wr_bits(0, VDIN_TOP_MISC, 0, 24, 1);
++			vdin_top_wr_bits(VDIN_TOP_MISC, 0, 24, 1);
+ 	} else {
+ 		wr(offset, VDIN_HIST_CTRL, 0x00000003);
+ 		/* [28:16] hist.win_hs           = 0 */
+@@ -0,15 +0,15 @@
+ 		return;
+ 
+ 	if (devp->index) {
+-		wr_bits(0, VDIN_TOP_MISC, 1, 27, 1); //vdin1
+-		wr_bits(0, VDIN_TOP_MISC, 0, 27, 1); //vdin1
+-		wr_bits(0, VDIN_TOP_MISC, 1, 30, 1); //wrmif1
+-		wr_bits(0, VDIN_TOP_MISC, 0, 30, 1); //wrmif1
++		vdin_top_wr_bits(VDIN_TOP_MISC, 1, 27, 1); //vdin1
++		vdin_top_wr_bits(VDIN_TOP_MISC, 0, 27, 1); //vdin1
++		vdin_top_wr_bits(VDIN_TOP_MISC, 1, 30, 1); //wrmif1
++		vdin_top_wr_bits(VDIN_TOP_MISC, 0, 30, 1); //wrmif1
+ 	} else {
+-		wr_bits(0, VDIN_TOP_MISC, 1, 26, 1); //vdin0
+-		wr_bits(0, VDIN_TOP_MISC, 0, 26, 1); //vdin0
+-		wr_bits(0, VDIN_TOP_MISC, 1, 29, 1); //wrmif0
+-		wr_bits(0, VDIN_TOP_MISC, 0, 29, 1); //wrmif0
++		vdin_top_wr_bits(VDIN_TOP_MISC, 1, 26, 1); //vdin0
++		vdin_top_wr_bits(VDIN_TOP_MISC, 0, 26, 1); //vdin0
++		vdin_top_wr_bits(VDIN_TOP_MISC, 1, 29, 1); //wrmif0
++		vdin_top_wr_bits(VDIN_TOP_MISC, 0, 29, 1); //wrmif0
+ 	}
+ }
+ 
+diff --git a/drivers/media/vin/tvin/vdin/vdin_ctl.h b/drivers/media/vin/tvin/vdin/vdin_ctl.h
+--- a/drivers/media/vin/tvin/vdin/vdin_ctl.h
++++ b/drivers/media/vin/tvin/vdin/vdin_ctl.h
+@@ -0,6 +0,7 @@
+ void vdin_pause_mif_write(struct vdin_dev_s *devp, unsigned int rdma_enable);
+ bool vdin_check_is_spd_data(struct vdin_dev_s *devp);
+ bool vdin_check_spd_data_chg(struct vdin_dev_s *devp);
++void vdin_top_wr_bits(u32 reg, u32 value, u32 start, u32 len);
+ void vdin_sw_reset(struct vdin_dev_s *devp);
+ void vdin_bist(struct vdin_dev_s *devp, unsigned int mode);
+ unsigned int vdin_calculate_common_divisor(unsigned int x, unsigned int y);
+diff --git a/drivers/media/vin/tvin/vdin/vdin_hdr.c b/drivers/media/vin/tvin/vdin/vdin_hdr.c
+--- a/drivers/media/vin/tvin/vdin/vdin_hdr.c
++++ b/drivers/media/vin/tvin/vdin/vdin_hdr.c
+@@ -0,10 +0,10 @@
+ 				DIRECT_DONE_CLR_BIT, DIRECT_DONE_CLR_WID);
+ 		/*write mif2 int*/
+ 		if (en)
+-			wr_bits(0, VDIN_TOP_DOUBLE_CTRL, 0x3,
++			vdin_top_wr_bits(VDIN_TOP_DOUBLE_CTRL, 0x3,
+ 				VDIN1_INT_MASK_BIT, 3);
+ 		else
+-			wr_bits(0, VDIN_TOP_DOUBLE_CTRL, 0x7,
++			vdin_top_wr_bits(VDIN_TOP_DOUBLE_CTRL, 0x7,
+ 				VDIN1_INT_MASK_BIT, 3);
+ 
+ 		if (en)
+@@ -0,9 +0,9 @@
+ 		return;
+ 
+ 	/* vdin2 mif sel t7 vdin1 normal is meta data*/
+-	wr_bits(offset, VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN1_NOR, MIF2_OUT_SEL_BIT,
++	vdin_top_wr_bits(VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN1_NOR, MIF2_OUT_SEL_BIT,
+ 		VDIN_REORDER_SEL_WID);
+-	wr_bits(offset, VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN1_SML, MIF1_OUT_SEL_BIT,
++	vdin_top_wr_bits(VDIN_TOP_DOUBLE_CTRL, WR_SEL_VDIN1_SML, MIF1_OUT_SEL_BIT,
+ 		VDIN_REORDER_SEL_WID);
+ 
+ 	/* scope */

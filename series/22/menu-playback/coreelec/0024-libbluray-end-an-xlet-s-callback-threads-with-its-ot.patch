@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Fri, 25 Dec 2026 23:58:11 -0600
+Subject: [PATCH] libbluray: end an xlet's callback threads with its other
+ threads
+
+The close of a disc waits without limit for the callback threads of a
+BD-J menu before it interrupts them. At a stop while a menu opens, a
+callback can wait for another thread of the disc without end. Kodi then
+hangs for good.
+---
+ ...lback-threads-with-its-other-threads.patch | 68 +++++++++++++++++++
+ 1 file changed, 68 insertions(+)
+ create mode 100644 packages/multimedia/libbluray/patches/libbluray-26-bdj-end-an-xlets-callback-threads-with-its-other-threads.patch
+
+diff --git a/packages/multimedia/libbluray/patches/libbluray-26-bdj-end-an-xlets-callback-threads-with-its-other-threads.patch b/packages/multimedia/libbluray/patches/libbluray-26-bdj-end-an-xlets-callback-threads-with-its-other-threads.patch
+new file mode 100644
+--- /dev/null
++++ b/packages/multimedia/libbluray/patches/libbluray-26-bdj-end-an-xlets-callback-threads-with-its-other-threads.patch
+@@ -0,0 +0,68 @@
++From 31719527269630cd677cce18b2217b61d8ea5f51 Mon Sep 17 00:00:00 2001
++From: matthane <matthan.evans@icloud.com>
++Date: Sat, 26 Dec 2026 00:34:08 -0600
++Subject: [PATCH] bdj: end an xlet's callback threads with its other threads
++
++Releasing an xlet waits without limit for its callback threads before
++it interrupts and ends the xlet's threads. A callback that waits for
++another thread of the disc can wait forever once the xlet is destroyed.
++The disc close then never ends and the player hangs. The wait also
++holds the lock that posting a callback takes.
++---
++ .../bdj/java/org/videolan/BDJActionQueue.java     | 15 ++++++++++-----
++ .../bdj/java/org/videolan/BDJXletContext.java     |  6 +++---
++ 2 files changed, 13 insertions(+), 8 deletions(-)
++
++diff --git a/src/libbluray/bdj/java/org/videolan/BDJActionQueue.java b/src/libbluray/bdj/java/org/videolan/BDJActionQueue.java
++index 0e52432..e44fabb 100644
++--- a/src/libbluray/bdj/java/org/videolan/BDJActionQueue.java
+++++ b/src/libbluray/bdj/java/org/videolan/BDJActionQueue.java
++@@ -52,6 +52,16 @@ public class BDJActionQueue implements Runnable {
++     }
++ 
++     public void shutdown() {
+++        terminate();
+++        try {
+++            thread.join();
+++        } catch (InterruptedException t) {
+++            logger.error("Error joining thread: " + t);
+++        }
+++    }
+++
+++    /* no more actions are accepted, the thread ends after the queued ones */
+++    protected void terminate() {
++ 
++         synchronized (actions) {
++             terminated = true;
++@@ -59,11 +69,6 @@ public class BDJActionQueue implements Runnable {
++             actions.notifyAll();
++         }
++         watchdog.shutdown();
++-        try {
++-            thread.join();
++-        } catch (InterruptedException t) {
++-            logger.error("Error joining thread: " + t);
++-        }
++     }
++ 
++     public void run() {
++diff --git a/src/libbluray/bdj/java/org/videolan/BDJXletContext.java b/src/libbluray/bdj/java/org/videolan/BDJXletContext.java
++index 0f47a87..b9c84ba 100644
++--- a/src/libbluray/bdj/java/org/videolan/BDJXletContext.java
+++++ b/src/libbluray/bdj/java/org/videolan/BDJXletContext.java
++@@ -500,9 +500,9 @@ public class BDJXletContext implements javax.tv.xlet.XletContext, javax.microedi
++         exitXlet();
++ 
++         synchronized (cbLock) {
++-            callbackQueue.shutdown();
++-            userEventQueue.shutdown();
++-            mediaQueue.shutdown();
+++            callbackQueue.terminate();
+++            userEventQueue.terminate();
+++            mediaQueue.terminate();
++             if (tvTimer != null) {
++                 tvTimer.shutdown();
++             }
++-- 
++2.53.0
++

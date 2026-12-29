@@ -10,9 +10,9 @@ froze, and a title end blocked the player in closing a whole queued
 title.
 ---
  .../DVDInputStreams/DVDInputStreamNavigator.h |   1 +
- xbmc/cores/VideoPlayer/VideoPlayer.cpp        | 114 +++++++++++++++---
+ xbmc/cores/VideoPlayer/VideoPlayer.cpp        | 112 ++++++++++++++----
  xbmc/cores/VideoPlayer/VideoPlayer.h          |   3 +
- 3 files changed, 98 insertions(+), 20 deletions(-)
+ 3 files changed, 96 insertions(+), 20 deletions(-)
 
 diff --git a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamNavigator.h b/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamNavigator.h
 --- a/xbmc/cores/VideoPlayer/DVDInputStreams/DVDInputStreamNavigator.h
@@ -45,13 +45,13 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
        ReportBlurayPresented();
        m_displayReset.Wait(50ms);
 @@ -0,6 +0,13 @@
-       if (m_dvd.state == DVDSTATE_STILL)
-         SendVideoInputEnd();
+         continue;
+       }
  
 +      // a read held at a disc wait is the end of the input, as a held Blu-ray read is
 +      if (m_dvd.wait)
 +      {
-+        SendVideoDrain();
++        DrainVideo(true);
 +        m_inputEnded = true;
 +      }
 +
@@ -175,7 +175,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +          end -= pStream->GetTimeStampCorrection();
 +        const bool video = m_CurrentVideo.id >= 0 &&
 +                           m_CurrentVideo.syncState == IDVDStreamPlayer::SYNC_INSYNC &&
-+                           (m_VideoPlayerVideo->HasData() || !m_VideoPlayerVideo->IsEOS() ||
++                           (m_VideoPlayerVideo->HasData() || m_VideoPlayerVideo->IsDraining() ||
 +                            GetPictureClock() < end);
 +        if (hold || ShouldWaitForSync(now) || audio || video)
 +        {
@@ -192,23 +192,21 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
      case DVDNAV_SPU_CLUT_CHANGE:
        {
          m_VideoPlayerSubtitle->SendMessage(
-@@ -0,6 +0,10 @@
+@@ -0,6 +0,9 @@
          //Make sure we clear all the old overlays here, or else old forced items are left.
          m_overlayContainer.Clear();
  
 +        // the new title set opens fresh players, there is nothing to restart after the wait
 +        m_dvd.wait = false;
-+        m_videoInputEndSent = false;
 +
          //Force an aspect ratio that is set in the dvdheaders if available
          m_CurrentVideo.hint.aspect = static_cast<double>(pStream->GetVideoAspectRatio());
          if( m_VideoPlayerVideo->IsInited() )
-@@ -0,6 +0,8 @@
+@@ -0,6 +0,7 @@
            if (m_pDemuxer)
              m_pDemuxer->Flush();
          }
 +        m_dvd.wait = false;
-+        m_videoInputEndSent = false;
  
          return NAVRESULT_ERROR;
        }

@@ -384,7 +384,7 @@ diff --git a/xbmc/rendering/capture/test/TestCaptureService.cpp b/xbmc/rendering
 +  auto continuous = m_service.Submit(cont);
  
 -  m_service.LatchFrame();
-+  // a continuous submitted after a one-shot no longer buries it
++  // a continuous submitted after a one-shot does not bury it
 +  EXPECT_TRUE(m_service.LatchFrame());
    auto active = m_service.TakeActive(CaptureContent::COMPOSITE);
 -  ASSERT_EQ(active.size(), 1u);

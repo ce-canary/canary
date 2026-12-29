@@ -1,0 +1,177 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Tue, 10 Nov 2026 10:57:40 -0600
+Subject: [PATCH] AMLCodec: skip the release of a picture from before a reset
+
+A picture dequeued before a reset can be released while the reset
+runs. Its index stays in the dequeue list until the reset clears the
+list. The release then queues it into the amlvideo queue the reset
+empties, and the renderer counts the picture as shown.
+---
+ .../VideoPlayer/DVDCodecs/Video/AMLCodec.cpp     | 16 ++++++++++++----
+ .../cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h |  6 +++++-
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.cpp     |  7 ++++---
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.h       |  8 +++++---
+ .../VideoRenderers/HwDecRender/RendererAML.cpp   |  8 +++++---
+ 5 files changed, 31 insertions(+), 14 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.cpp
+@@ -0,6 +0,10 @@
+   m_dll->codec_pause(&am_private->vcodec);
+ 
+   // reset the decoder
++  {
++    std::lock_guard<std::mutex> lock(m_amlVideoFileMutex);
++    m_resetEpoch++;
++  }
+   m_dll->codec_reset(&am_private->vcodec);
+   {
+     // codec_reset empties the amlvideo queue, so frames dequeued before it are not queued back
+@@ -0,19 +0,23 @@
+   return true;
+ }
+ 
+-int CAMLCodec::ReleaseFrame(const uint32_t index, bool drop)
++bool CAMLCodec::ReleaseFrame(const uint32_t index, uint32_t resetEpoch, bool drop)
+ {
+   int ret = 0;
+ 
+   std::lock_guard<std::mutex> lock(m_amlVideoFileMutex);
+ 
+   if (!m_amlVideoFile)
+-    return 0;
++    return false;
++
++  // the reset emptied the amlvideo queue of a picture from before it, so amlvideo cannot take it
++  if (resetEpoch != m_resetEpoch)
++    return false;
+ 
+   auto frame = std::find_if(m_dequeuedFrames.begin(), m_dequeuedFrames.end(),
+                             [index](const DequeuedFrame& f) { return f.index == index; });
+   if (frame == m_dequeuedFrames.end())
+-    return 0;
++    return false;
+ 
+   frame->released = true;
+   frame->drop = drop;
+@@ -0,7 +0,7 @@
+       }
+     }
+   }
+-  return ret;
++  return ret >= 0;
+ }
+ 
+ double CAMLCodec::GetPresentHold(uint32_t index)
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/AMLCodec.h
+@@ -0,11 +0,12 @@
+   void          SetVideoRate(int videoRate);
+   uint32_t      GetBufferIndex() const { return m_bufferIndex; };
+   bool          IsProgressive() const { return m_progressive; }
++  uint32_t      GetResetEpoch() const { return m_resetEpoch; }
+   float         GetBufferLevel(int new_chunk, int &data_len, int &free_len, int &size);
+   static float  OMXPtsToSeconds(int omxpts);
+   static int    OMXDurationToNs(int duration);
+   int           GetAmlDuration() const;
+-  int           ReleaseFrame(const uint32_t index, bool bDrop = false);
++  bool          ReleaseFrame(const uint32_t index, uint32_t resetEpoch, bool bDrop = false);
+   bool          IsOpen() const { return m_opened; }
+   bool          IsRealtimeStream() const { return m_processInfo.IsRealtimeStream(); }
+   double        GetPresentHold(uint32_t index);
+@@ -0,6 +0,9 @@
+   std::deque<DequeuedFrame> m_dequeuedFrames;
+   //! Under m_amlVideoFileMutex: the frame queued last without a drop, with the hold it added
+   DequeuedFrame m_lastQueued;
++  // under m_amlVideoFileMutex: a reset drops the queue its pictures came from; the video thread
++  // writes the epoch
++  uint32_t         m_resetEpoch{0};
+   std::string      m_defaultVfmMap;
+ 
+   static std::atomic_flag  m_pollSync;
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+@@ -0,7 +0,8 @@
+   std::unique_lock<CCriticalSection> lock(m_criticalSection);
+   if (m_videoBuffers[id]->m_amlCodec)
+   {
+-    m_videoBuffers[id]->m_amlCodec->ReleaseFrame(m_videoBuffers[id]->m_bufferIndex, true);
++    m_videoBuffers[id]->m_amlCodec->ReleaseFrame(m_videoBuffers[id]->m_bufferIndex,
++                                                 m_videoBuffers[id]->m_resetEpoch, true);
+     m_videoBuffers[id]->m_amlCodec = nullptr;
+   }
+   m_freeBuffers.push_back(id);
+@@ -0,8 +0,8 @@
+     pVideoPicture->videoBuffer = m_videoBufferPool->Get();
+     static_cast<CAMLVideoBuffer*>(pVideoPicture->videoBuffer)->Set(this, m_Codec,
+      m_Codec->GetAmlDuration(), m_Codec->GetBufferIndex(),
+-     m_Codec->IsProgressive(), m_metadataToken, m_frameMeta, m_sdrWhite, m_sdrGamma,
+-     m_hints.hdrType, m_hints.colorTransferCharacteristic);
++     m_Codec->IsProgressive(), m_Codec->GetResetEpoch(), m_metadataToken, m_frameMeta, m_sdrWhite,
++     m_sdrGamma, m_hints.hdrType, m_hints.colorTransferCharacteristic);
+   }
+ 
+   // check for mpeg2 aspect ratio changes
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.h
+@@ -0,15 +0,16 @@
+ public:
+   CAMLVideoBuffer(int id) : CVideoBuffer(id) {};
+   void Set(CDVDVideoCodecAmlogic *codec, std::shared_ptr<CAMLCodec> amlcodec, int amlDuration, uint32_t bufferIndex,
+-           bool progressive, uint32_t metadataToken, AMLFrameMetadataPtr metadata, float sdrWhite,
+-           float sdrGamma, StreamHdrType sourceHdrType,
+-           AVColorTransferCharacteristic sourceTransfer)
++           bool progressive, uint32_t resetEpoch, uint32_t metadataToken,
++           AMLFrameMetadataPtr metadata, float sdrWhite, float sdrGamma,
++           StreamHdrType sourceHdrType, AVColorTransferCharacteristic sourceTransfer)
+   {
+     m_codec = codec;
+     m_amlCodec = amlcodec;
+     m_amlDuration = amlDuration;
+     m_bufferIndex = bufferIndex;
+     m_progressive = progressive;
++    m_resetEpoch = resetEpoch;
+     m_metadataToken = metadataToken;
+     m_metadata = std::move(metadata);
+     m_sdrWhite = sdrWhite;
+@@ -0,6 +0,7 @@
+   int m_amlDuration;
+   uint32_t m_bufferIndex;
+   bool m_progressive{false};
++  uint32_t m_resetEpoch{0};
+   uint32_t m_metadataToken{0};
+   AMLFrameMetadataPtr m_metadata;
+   float m_sdrWhite{0.0f};
+diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
+--- a/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
++++ b/xbmc/cores/VideoPlayer/VideoRenderers/HwDecRender/RendererAML.cpp
+@@ -0,7 +0,7 @@
+     {
+       if (amli->m_amlCodec)
+       {
+-        amli->m_amlCodec->ReleaseFrame(amli->m_bufferIndex, true);
++        amli->m_amlCodec->ReleaseFrame(amli->m_bufferIndex, amli->m_resetEpoch, true);
+         amli->m_amlCodec = nullptr; // Released
+       }
+       amli->Release();
+@@ -0,11 +0,13 @@
+   if(amli && amli->m_amlCodec)
+   {
+     const bool newDecoder = m_prevCodec.lock() != amli->m_amlCodec;
+-    const bool dropFrame = newDecoder && amli->m_amlCodec->IsRealtimeStream();
++    bool dropFrame = newDecoder && amli->m_amlCodec->IsRealtimeStream();
++    // a picture amvideo did not take is not shown
++    if (!amli->m_amlCodec->ReleaseFrame(amli->m_bufferIndex, amli->m_resetEpoch, dropFrame))
++      dropFrame = true;
+     if (drop)
+       *drop = dropFrame;
+ 
+-    amli->m_amlCodec->ReleaseFrame(amli->m_bufferIndex, dropFrame);
+     if (!dropFrame)
+     {
+       m_releasedToken = amli->m_metadataToken;

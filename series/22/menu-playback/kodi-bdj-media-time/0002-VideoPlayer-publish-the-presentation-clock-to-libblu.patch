@@ -11,11 +11,11 @@ picture on screen.
  cmake/modules/FindBluray.cmake                |  1 +
  .../DVDInputStreams/DVDInputStreamBluray.cpp  | 15 +++++
  .../DVDInputStreams/DVDInputStreamBluray.h    |  6 ++
- xbmc/cores/VideoPlayer/VideoPlayer.cpp        | 67 ++++++++++++++++---
- xbmc/cores/VideoPlayer/VideoPlayer.h          |  2 +
+ xbmc/cores/VideoPlayer/VideoPlayer.cpp        | 59 ++++++++++++++++---
+ xbmc/cores/VideoPlayer/VideoPlayer.h          |  1 +
  .../VideoRenderers/RenderManager.cpp          |  2 +-
  .../VideoRenderers/RenderManager.h            |  4 +-
- 7 files changed, 87 insertions(+), 10 deletions(-)
+ 7 files changed, 79 insertions(+), 9 deletions(-)
 
 diff --git a/cmake/modules/FindBluray.cmake b/cmake/modules/FindBluray.cmake
 --- a/cmake/modules/FindBluray.cmake
@@ -88,7 +88,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
        m_displayReset.Wait(50ms);
        continue;
      }
-@@ -0,6 +0,21 @@
+@@ -0,6 +0,15 @@
  #endif
  }
  
@@ -101,14 +101,8 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +         inSync(m_CurrentVideo);
 +}
 +
-+// the picture on screen is the last of the video input and stays up until the item ends
-+bool CVideoPlayer::IsBlurayLastPictureHeld() const
-+{
-+  return m_videoDrained && !m_VideoPlayerVideo->HasData() && m_VideoPlayerVideo->IsEOS();
-+}
-+
- // the clock time of the picture on screen, the vsync-adjusted clock while no video is open
- double CVideoPlayer::GetPictureClock()
+ // the picture on screen is the last of the video input and stays up until the item ends
+ bool CVideoPlayer::IsBlurayLastPictureHeld() const
  {
 @@ -0,11 +0,7 @@
  
@@ -123,7 +117,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
    // the frame on the plane holds its title time before the streams are in sync, and the
    // renderer releases frames a display latency ahead of the clock
    double presented = DVD_NOPTS_VALUE;
-@@ -0,11 +0,11 @@
+@@ -0,8 +0,8 @@
        return DVD_NOPTS_VALUE;
      presented = m_clock.GetClock();
    }
@@ -133,11 +127,7 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 +  // tick before the next item starts
    if (const auto itemEnd = GetBlurayItemEnd())
    {
--    if (m_videoDrained && !m_VideoPlayerVideo->HasData() && m_VideoPlayerVideo->IsEOS())
-+    if (IsBlurayLastPictureHeld())
-       presented = std::max(presented, GetPictureClock());
-     const double tick = DVD_TIME_BASE * av_q2d(CDVDDemuxUtils::BLURAY_CLIP_TIME_BASE);
-     return std::min(presented + m_offset_pts, *itemEnd - tick);
+     if (IsBlurayLastPictureHeld())
 @@ -0,6 +0,44 @@
      return;
  
@@ -186,15 +176,14 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.cpp b/xbmc/cores/VideoPlayer/Vid
 diff --git a/xbmc/cores/VideoPlayer/VideoPlayer.h b/xbmc/cores/VideoPlayer/VideoPlayer.h
 --- a/xbmc/cores/VideoPlayer/VideoPlayer.h
 +++ b/xbmc/cores/VideoPlayer/VideoPlayer.h
-@@ -0,6 +0,8 @@
-   void SendAudioInputEnd();
+@@ -0,6 +0,7 @@
+   bool IsBlurayJumpPending() const;
    bool PollBlurayEvents();
    std::optional<double> GetBlurayItemEnd() const;
 +  bool IsDiscClockKnown() const;
-+  bool IsBlurayLastPictureHeld() const;
+   bool IsBlurayLastPictureHeld() const;
    double GetPictureClock();
    double GetBlurayPresentedTime();
-   void ReportBlurayPresented();
 diff --git a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
 --- a/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoRenderers/RenderManager.cpp

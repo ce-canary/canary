@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 27 Dec 2026 22:33:43 -0600
+Subject: [PATCH] DVDVideoCodecAmlogic: keep the HDR statics of dual layer
+ titles
+
+In a title with the enhancement layer beside the base layer, the MaxCLL
+and mastering display of the base layer held only for the packet that
+carried them. Between them the values of the container came back, so
+those reported for the title changed during playback.
+---
+ .../DVDCodecs/Video/DVDVideoCodecAmlogic.cpp     | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+--- a/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
++++ b/xbmc/cores/VideoPlayer/DVDCodecs/Video/DVDVideoCodecAmlogic.cpp
+@@ -0,6 +0,15 @@
+       m_pendingMeta.structure = m_streamMeta.structure;
+     }
+ 
++    // the statics repeat rarely, so they persist where a skip cannot drop them
++    const auto persistStatics = [this]
++    {
++      if (!m_pendingMeta.hdrMdcv.empty())
++        m_streamMeta.hdrMdcv = m_pendingMeta.hdrMdcv;
++      if (!m_pendingMeta.hdrCll.empty())
++        m_streamMeta.hdrCll = m_pendingMeta.hdrCll;
++    };
++
+     // latch from the original demuxer payload, before Convert() can strip or
+     // rewrite it. Dual-track streams are latched from the base layer at pair
+     // completion: the EL carries its own static SEIs with different values
+@@ -0,11 +0,7 @@
+         case AV_CODEC_ID_HEVC:
+           AMLLatchHevcDoviRpu(pData, iSize, m_nalLengthSize, m_pendingMeta);
+           AMLLatchHevcSei(pData, iSize, m_nalLengthSize, m_pendingMeta);
+-          // the statics repeat rarely, so they persist where a skip cannot drop them
+-          if (!m_pendingMeta.hdrMdcv.empty())
+-            m_streamMeta.hdrMdcv = m_pendingMeta.hdrMdcv;
+-          if (!m_pendingMeta.hdrCll.empty())
+-            m_streamMeta.hdrCll = m_pendingMeta.hdrCll;
++          persistStatics();
+           break;
+         case AV_CODEC_ID_AV1:
+           AMLLatchAv1Metadata(pData, iSize, m_pendingMeta);
+@@ -0,6 +0,7 @@
+           return true;
+         AMLLatchHevcDoviRpu(elData, packet.elSize, m_nalLengthSize, m_pendingMeta);
+         AMLLatchHevcSei(pData, iSize, m_nalLengthSize, m_pendingMeta);
++        persistStatics();
+       }
+       else
+       {

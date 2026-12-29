@@ -20,7 +20,7 @@ diff --git a/xbmc/cores/VideoPlayer/IVideoPlayer.h b/xbmc/cores/VideoPlayer/IVid
 @@ -0,6 +0,7 @@
    virtual int GetVideoBitrate() = 0;
    virtual void SetSpeed(int iSpeed) = 0;
-   virtual bool IsEOS() { return false; };
+   virtual bool IsDraining() const { return false; }
 +  virtual void Park() {}
    virtual bool SupportsExtention() const = 0;
    virtual int  GetDataLevel() const = 0;
@@ -41,17 +41,17 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp b/xbmc/cores/VideoPlaye
 --- a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
 +++ b/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp
 @@ -0,6 +0,7 @@
+   m_hints = hint;
    m_stalled = m_messageQueue.GetPacketCount(CDVDMsg::DEMUXER_PACKET) == 0;
    m_rewindStalled = false;
-   m_eos = true;
 +  m_parked = false;
    m_packets.clear();
    m_syncState = IDVDStreamPlayer::SYNC_STARTING;
    ResetSeekDrop();
 @@ -0,6 +0,10 @@
-     }
-     else if (ret == MSGQ_TIMEOUT)
-     {
+       if (waitForDrain)
+         continue;
+ 
 +      // a parked stream's held copy waits for a clock the next item resets
 +      if (m_outputSate == OUTPUT_AGAIN && m_parked)
 +        m_outputSate = OUTPUT_NORMAL;
@@ -72,9 +72,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp b/xbmc/cores/VideoPlaye
          m_picture.pts = pts;
          m_outputSate = OutputPicture(&m_picture);
 @@ -0,6 +0,7 @@
+       m_syncState = IDVDStreamPlayer::SYNC_STARTING;
        m_renderManager.ShowVideo(false);
        m_rewindStalled = false;
-       m_eos = true;
 +      m_parked = false;
      }
      else if (pMsg->IsType(CDVDMsg::GENERAL_FLUSH)) // private message sent by (CVideoPlayerVideo::Flush())
@@ -88,9 +88,9 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayerVideo.cpp b/xbmc/cores/VideoPlaye
  
        m_ptsTracker.Flush();
 @@ -0,6 +0,7 @@
+         }
        }
  
-       m_eos = false;
 +      m_parked = false;
        if (m_stalled)
        {
@@ -101,15 +101,15 @@ diff --git a/xbmc/cores/VideoPlayer/VideoPlayerVideo.h b/xbmc/cores/VideoPlayer/
 @@ -0,6 +0,7 @@
    bool IsStalled() const override { return m_stalled; }
    bool IsRewindStalled() const override { return m_rewindStalled; }
-   bool IsEOS() override;
+   bool IsDraining() const override { return m_pendingDrains > 0; }
 +  void Park() override { m_parked = true; }
    double GetCurrentPts() override;
    double GetOutputDelay() override; /* returns the expected delay, from that a packet is put in queue */
    std::string GetPlayerInfo() override;
 @@ -0,6 +0,7 @@
+   int m_speed;
    std::atomic_bool m_stalled = false;
    std::atomic_bool m_rewindStalled;
-   std::atomic_bool m_eos{false};
 +  std::atomic_bool m_parked{false};
    bool m_paused;
    IDVDStreamPlayer::ESyncState m_syncState;

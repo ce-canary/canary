@@ -9,10 +9,10 @@ the Kodi menus or the on-screen display.
 ---
  .../addons/service/hyperion.ng/changelog.txt  |   1 +
  .../addons/service/hyperion.ng/package.mk     |   8 +
- .../service/hyperion.ng/source/default.py     | 213 +++++++++++++++++-
+ .../service/hyperion.ng/source/default.py     | 214 +++++++++++++++++-
  .../resource.language.en_gb/strings.po        |  33 +++
  .../hyperion.ng/source/resources/settings.xml |  21 ++
- 5 files changed, 274 insertions(+), 2 deletions(-)
+ 5 files changed, 275 insertions(+), 2 deletions(-)
  create mode 100644 projects/Amlogic-ce/packages/addons/service/hyperion.ng/source/resources/language/resource.language.en_gb/strings.po
  create mode 100644 projects/Amlogic-ce/packages/addons/service/hyperion.ng/source/resources/settings.xml
 
@@ -23,7 +23,7 @@ diff --git a/projects/Amlogic-ce/packages/addons/service/hyperion.ng/changelog.t
  123
  - Remove Amlogic grabber
  - Drop platform script
-+- Feed the Kodi picture as shown, video, menus and on-screen display, to Hyperion by itself over hyperiond's flatbuffer server, on by default (screen capture used to be opt-in)
++- Feed the Kodi picture (video, menus and on-screen display) to Hyperion, on by default
  122
  - Add platform script
  121
@@ -53,7 +53,7 @@ diff --git a/projects/Amlogic-ce/packages/addons/service/hyperion.ng/package.mk 
 diff --git a/projects/Amlogic-ce/packages/addons/service/hyperion.ng/source/default.py b/projects/Amlogic-ce/packages/addons/service/hyperion.ng/source/default.py
 --- a/projects/Amlogic-ce/packages/addons/service/hyperion.ng/source/default.py
 +++ b/projects/Amlogic-ce/packages/addons/service/hyperion.ng/source/default.py
-@@ -0,7 +0,216 @@
+@@ -0,7 +0,217 @@
  # SPDX-License-Identifier: GPL-2.0-or-later
  # Copyright (C) 2018-present Team CoreELEC (https://coreelec.org)
  
@@ -85,8 +85,8 @@ diff --git a/projects/Amlogic-ce/packages/addons/service/hyperion.ng/source/defa
 +FEED_ALL = 2
 +CAPTURE_WIDTH = 128
 +CAPTURE_HEIGHT = 72
-+# about 20 images per second
-+FRAME_INTERVAL = 0.05
++# hyperiond updates the LEDs at 25 Hz by default
++FRAME_INTERVAL = 0.04
 +MIN_WAIT = 0.001
 +FRAME_TIMEOUT_MS = 200
 +# hyperiond drops a client that sends nothing for its timeout, 1 s at the least, and would keep
@@ -155,7 +155,8 @@ diff --git a/projects/Amlogic-ce/packages/addons/service/hyperion.ng/source/defa
 +            self.sock = socket.create_connection(HYPERIOND_ADDRESS, timeout=1)
 +        except OSError:
 +            if not self.connect_failed:
-+                log('cannot connect to hyperiond at {}:{}'.format(*HYPERIOND_ADDRESS), xbmc.LOGWARNING)
++                log('cannot connect to hyperiond at {}:{}'.format(*HYPERIOND_ADDRESS),
++                    xbmc.LOGWARNING)
 +                self.connect_failed = True
 +            self.connect_at = time.monotonic() + RECONNECT_INTERVAL
 +            return False

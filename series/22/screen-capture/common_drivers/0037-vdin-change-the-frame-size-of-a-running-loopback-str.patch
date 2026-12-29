@@ -11,12 +11,12 @@ DMABUF buffers could not replace them.
  drivers/media/vin/tvin/vdin/vdin_ctl.c        |  28 +++-
  drivers/media/vin/tvin/vdin/vdin_ctl.h        |   1 +
  drivers/media/vin/tvin/vdin/vdin_ctl_s5.c     |  21 ++-
- drivers/media/vin/tvin/vdin/vdin_drv.c        | 144 ++++++++++++++++-
+ drivers/media/vin/tvin/vdin/vdin_drv.c        | 145 +++++++++++++++++-
  drivers/media/vin/tvin/vdin/vdin_drv.h        |   4 +
  drivers/media/vin/tvin/vdin/vdin_v4l2_if.c    | 145 +++++++++++++++---
  drivers/media/vin/tvin/vdin/vdin_vf.h         |  11 ++
- .../media/v4l2-ext/v4l2-controls-ext.h        |  14 +-
- 8 files changed, 332 insertions(+), 36 deletions(-)
+ .../media/v4l2-ext/v4l2-controls-ext.h        |  12 +-
+ 8 files changed, 330 insertions(+), 37 deletions(-)
 
 diff --git a/drivers/media/vin/tvin/vdin/vdin_ctl.c b/drivers/media/vin/tvin/vdin/vdin_ctl.c
 --- a/drivers/media/vin/tvin/vdin/vdin_ctl.c
@@ -222,25 +222,30 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdi
  #endif
  	if (devp->vdin_v4l2.sched_field)
  		devp->frontend->dec_ops->tap_queue(devp->frontend, devp->rdma_handle, input);
-@@ -0,6 +0,8 @@
- {
- 	u32 canvas_id = vfe->vf.canvas0Addr != (u32)-1 ? vfe->vf.canvas0Addr :
+@@ -0,12 +0,17 @@
  			devp->vf_canvas_id[vfe->vf.index];
+ 	unsigned int plane = vfe->vf.plane_num == 2;
+ 	unsigned int baddr = VDIN_WR_BADDR_LUMA;
 +	unsigned int h_end = VDIN_WR_H_START_END;
 +	unsigned int v_end = VDIN_WR_V_START_END;
- 	bool addr;
  
  #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
-@@ -0,9 +0,57 @@
+-	if (is_meson_s5_cpu())
++	if (is_meson_s5_cpu()) {
+ 		baddr = VDIN_WRMIF_BADDR_LUMA;
+-	else if (is_meson_t3x_cpu())
++		h_end = VDIN_WRMIF_H_START_END;
++		v_end = VDIN_WRMIF_V_START_END;
++	} else if (is_meson_t3x_cpu()) {
+ 		baddr = VDIN0_WRMIF_BADDR_LUMA;
++	}
+ #endif
+ 	/* buffers past the last canvas share canvas 0, so where the mif takes
+ 	 * addresses these tell. The chroma register is luma's next, queued later.
+@@ -0,6 +0,12 @@
  	    rd_bits(devp->addr_offset, VDIN_COM_CTRL0, VDIN_SEL_BIT, VDIN_SEL_WID) !=
  	    vdin_wb_src(devp->vdin_v4l2.sched_port[vfe->v4l2_input]))
  		return false;
-+#ifndef CONFIG_AMLOGIC_ZAPPER_CUT
-+	if (is_meson_s5_cpu()) {
-+		h_end = VDIN_WRMIF_H_START_END;
-+		v_end = VDIN_WRMIF_V_START_END;
-+	}
-+#endif
 +	if (vfe->v4l2_entries && vdin_v4l2_size_live() &&
 +	    (rd_bits(devp->addr_offset, h_end, WR_HEND_BIT, WR_HEND_WID) !=
 +	     vfe->v4l2_size.width - 1 ||
@@ -248,6 +253,10 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdi
 +	     vfe->v4l2_size.height - 1))
 +		return false;
  	return !field || devp->frontend->dec_ops->tap_landed(devp->frontend, vfe->v4l2_input);
+ }
+ 
+@@ -0,6 +0,42 @@
+ 	return (vfe->v4l2_entries || field) && !vdin_v4l2_landed(devp, vfe, field);
  }
  
 +/* under isr_lock: points vfe at its buffer with the layout of size; false
@@ -365,9 +374,9 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_v4l2_if.c b/drivers/media/vin/tvin
 --- a/drivers/media/vin/tvin/vdin/vdin_v4l2_if.c
 +++ b/drivers/media/vin/tvin/vdin/vdin_v4l2_if.c
 @@ -0,6 +0,10 @@
+ 	memset(&vb->timecode, 0, sizeof(vb->timecode));
  	vb->timecode.userbits[0] = vfe->v4l2_entries ? vfe->v4l2_input : devp->vdin_v4l2.input;
  	vb->timecode.userbits[1] = max(vfe->v4l2_entries, 1U);
- 	vb->timecode.userbits[2] = vfe->v4l2_gen & 0xff;
 +	vb->timecode.frames = vfe->v4l2_size.width & 0xff;
 +	vb->timecode.seconds = vfe->v4l2_size.width >> 8;
 +	vb->timecode.minutes = vfe->v4l2_size.height & 0xff;
@@ -658,7 +667,7 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_vf.h b/drivers/media/vin/tvin/vdin
 diff --git a/include/linux/amlogic/media/v4l2-ext/v4l2-controls-ext.h b/include/linux/amlogic/media/v4l2-ext/v4l2-controls-ext.h
 --- a/include/linux/amlogic/media/v4l2-ext/v4l2-controls-ext.h
 +++ b/include/linux/amlogic/media/v4l2-ext/v4l2-controls-ext.h
-@@ -0,12 +0,14 @@
+@@ -0,11 +0,13 @@
  	(V4L2_CID_USER_EXT_CAPTURE_BASE + 8)
  
  /* A compound control set with VIDIOC_S_EXT_CTRLS: the stream reads
@@ -666,16 +675,14 @@ diff --git a/include/linux/amlogic/media/v4l2-ext/v4l2-controls-ext.h b/include/
 - * S_FMT size. Set on a running stream, the list starts at the next frame,
 - * and the inputs it left are given back once its first frame has landed.
 - * Each DONE buffer carries in its timecode the input that filled it in
-- * userbits[0], the entries of its list in userbits[1] and the low byte of
-- * the list's generation in userbits[2], stepped per adopted list.
+- * userbits[0] and the entries of its list in userbits[1].
 + * inputs[0..count-1] in turn, one per frame, at width x height; 0 x 0 is
 + * the S_FMT size. Set on a running stream, the list and its size start at
 + * the next frame, and the inputs it left are given back once its first
 + * frame has landed. Each DONE buffer carries in its timecode the input that
-+ * filled it in userbits[0], the entries of its list in userbits[1] and the
-+ * low byte of the list's generation in userbits[2], stepped per adopted
-+ * list. Its width is in frames (low byte) and seconds (high byte), its
-+ * height in minutes and hours.
++ * filled it in userbits[0] and the entries of its list in userbits[1]. Its
++ * width is in frames (low byte) and seconds (high byte), its height in
++ * minutes and hours.
   */
  #define V4L2_CID_EXT_CAPTURE_INPUT_SCHEDULE                                    \
  	(V4L2_CID_USER_EXT_CAPTURE_BASE + 9)

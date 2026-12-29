@@ -18,7 +18,7 @@ diff --git a/projects/Amlogic-ce/packages/addons/service/hyperion.ng/changelog.t
 +++ b/projects/Amlogic-ce/packages/addons/service/hyperion.ng/changelog.txt
 @@ -0,6 +0,7 @@
  - Drop platform script
- - Feed the Kodi picture as shown, video, menus and on-screen display, to Hyperion by itself over hyperiond's flatbuffer server, on by default (screen capture used to be opt-in)
+ - Feed the Kodi picture (video, menus and on-screen display) to Hyperion, on by default
  - Build without the DRM and framebuffer screen grabbers
 +- Add an option to keep feeding Hyperion while a screensaver runs
  122

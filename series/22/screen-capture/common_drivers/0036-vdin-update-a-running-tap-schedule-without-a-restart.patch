@@ -5,18 +5,20 @@ Subject: [PATCH] vdin: update a running tap schedule without a restart
 
 A loopback stream took its tap schedule only at STREAMON, and a
 one-input stream had no turns, so adding or dropping an input
-restarted it and every consumer lost about one image.
+restarted it and every consumer lost about one image. On an interlaced
+output a table that comes late lets the other field overwrite a frame
+unseen.
 ---
  drivers/media/vin/tvin/tvin_frontend.h        |  12 +-
  drivers/media/vin/tvin/vdin/vdin_ctl.c        |  53 +++--
  drivers/media/vin/tvin/vdin/vdin_ctl.h        |   4 +
- drivers/media/vin/tvin/vdin/vdin_drv.c        | 181 ++++++++++++++----
+ drivers/media/vin/tvin/vdin/vdin_drv.c        | 190 ++++++++++++++----
  drivers/media/vin/tvin/vdin/vdin_drv.h        |  30 ++-
- drivers/media/vin/tvin/vdin/vdin_v4l2_if.c    |  98 ++++++++--
+ drivers/media/vin/tvin/vdin/vdin_v4l2_if.c    |  97 ++++++++-
  drivers/media/vin/tvin/vdin/vdin_vf.h         |   6 +-
  drivers/media/vin/tvin/viu/viuin.c            |  85 +++++++-
- .../media/v4l2-ext/v4l2-controls-ext.h        |  11 +-
- 9 files changed, 389 insertions(+), 91 deletions(-)
+ .../media/v4l2-ext/v4l2-controls-ext.h        |  10 +-
+ 9 files changed, 396 insertions(+), 91 deletions(-)
 
 diff --git a/drivers/media/vin/tvin/tvin_frontend.h b/drivers/media/vin/tvin/tvin_frontend.h
 --- a/drivers/media/vin/tvin/tvin_frontend.h
@@ -193,15 +195,32 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdi
  /* the frame in vfe started with the registers queued for it and, with field,
   * its tap field
   */
-@@ -0,7 +0,7 @@
- 		addr = vdin_get_canvas_id(devp->addr_offset) == (canvas_id & 0xff);
- 	if (!addr)
+@@ -0,13 +0,24 @@
+ 	    vfe->vf.canvas0_config[plane].phy_addr >> 4 :
+ 	    vdin_get_canvas_id(devp->addr_offset) != (canvas_id & 0xff))
  		return false;
 -	if (devp->vdin_v4l2.sched_srcs &&
 +	if (vfe->v4l2_entries && vdin_wb_src_sel() &&
  	    rd_bits(devp->addr_offset, VDIN_COM_CTRL0, VDIN_SEL_BIT, VDIN_SEL_WID) !=
  	    vdin_wb_src(devp->vdin_v4l2.sched_port[vfe->v4l2_input]))
  		return false;
+ 	return !field || devp->frontend->dec_ops->tap_landed(devp->frontend, vfe->v4l2_input);
+ }
+ 
++/* the table queued with vfe did not run at this vsync. Until a new schedule
++ * gives back the inputs it left, every frame shows its own tap field.
++ */
++static bool vdin_v4l2_unlanded(struct vdin_dev_s *devp, struct vf_entry *vfe)
++{
++	bool field = devp->vdin_v4l2.sched_field || devp->vdin_v4l2.release ||
++		     (devp->vdin_v4l2.pending & BIT(vfe->v4l2_input));
++
++	return (vfe->v4l2_entries || field) && !vdin_v4l2_landed(devp, vfe, field);
++}
++
+ static u32 vdin_is_delay_vfe2rd_list(struct vdin_dev_s *devp)
+ {
+ 	if (devp->index == 0 && !game_mode &&
 @@ -0,6 +0,8 @@
  	struct vf_entry *vfe;
  	enum tvin_port_e port;
@@ -432,7 +451,7 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdi
 -	unsigned int input;
 -	bool field;
 +	unsigned int input, mask;
-+	bool field, turns;
++	bool turns;
  
  	if (!devp)
  		return IRQ_HANDLED;
@@ -469,25 +488,27 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdi
  			/* the frame held across the gap is not checked, so it is not put */
  			if (blank)
  				devp->chg_drop_frame_cnt = 1;
-@@ -0,14 +0,27 @@
+@@ -0,6 +0,9 @@
  
- 	/* the table queued with curr_wr_vfe ran at this vsync. A frame that
- 	 * did not start with its own entries is not delivered, nor
--	 * last_wr_vfe, which a slipped address overwrites.
-+	 * last_wr_vfe, which a slipped address overwrites. Until a new
-+	 * schedule gives back the inputs it left, every frame shows its own
-+	 * tap field.
+ 	/* the two fields of a pair differ, so a client gets only one of them */
+ 	if (devp->v4l2_one_field && (devp->irq_cnt & 1)) {
++		/* with a late table this field goes over the one in last_wr_vfe */
++		if (devp->last_wr_vfe && vdin_v4l2_unlanded(devp, devp->curr_wr_vfe))
++			devp->last_wr_vfe->v4l2_unlanded = true;
+ 		vdin_drop_frame_info(devp, "other field");
+ 		goto irq_handled;
+ 	}
+@@ -0,11 +0,19 @@
+ 	 * last_wr_vfe, which a slipped address overwrites.
  	 */
  	curr_wr_vfe = devp->curr_wr_vfe;
 -	field = devp->vdin_v4l2.sched_field || devp->vdin_v4l2.sched_pending;
 -	curr_wr_vfe->v4l2_unlanded = (devp->vdin_v4l2.sched_srcs || field) &&
-+	input = curr_wr_vfe->v4l2_input;
-+	field = devp->vdin_v4l2.sched_field || devp->vdin_v4l2.release ||
-+		(devp->vdin_v4l2.pending & BIT(input));
-+	curr_wr_vfe->v4l2_unlanded = (curr_wr_vfe->v4l2_entries || field) &&
- 		!vdin_v4l2_landed(devp, curr_wr_vfe, field);
+-		!vdin_v4l2_landed(devp, curr_wr_vfe, field);
 -	if (!curr_wr_vfe->v4l2_unlanded)
 -		devp->vdin_v4l2.sched_pending = false;
++	input = curr_wr_vfe->v4l2_input;
++	curr_wr_vfe->v4l2_unlanded = vdin_v4l2_unlanded(devp, curr_wr_vfe);
 +	if (!curr_wr_vfe->v4l2_unlanded) {
 +		devp->vdin_v4l2.pending &= ~BIT(input);
 +		/* no frame of an older schedule is written any more */
@@ -582,14 +603,13 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.h b/drivers/media/vin/tvin/vdi
 diff --git a/drivers/media/vin/tvin/vdin/vdin_v4l2_if.c b/drivers/media/vin/tvin/vdin/vdin_v4l2_if.c
 --- a/drivers/media/vin/tvin/vdin/vdin_v4l2_if.c
 +++ b/drivers/media/vin/tvin/vdin/vdin_v4l2_if.c
-@@ -0,7 +0,9 @@
+@@ -0,7 +0,8 @@
  	devp->vdin_v4l2.stats.done_cnt++;
  	vb2buf->timestamp = ktime_get_ns();
  	memset(&vb->timecode, 0, sizeof(vb->timecode));
 -	vb->timecode.userbits[0] = vfe->v4l2_input;
 +	vb->timecode.userbits[0] = vfe->v4l2_entries ? vfe->v4l2_input : devp->vdin_v4l2.input;
 +	vb->timecode.userbits[1] = max(vfe->v4l2_entries, 1U);
-+	vb->timecode.userbits[2] = vfe->v4l2_gen & 0xff;
  	vb->flags |= V4L2_BUF_FLAG_TIMECODE;
  	vb2_buffer_done(vb2buf, VB2_BUF_STATE_DONE);
  
@@ -887,7 +907,7 @@ diff --git a/drivers/media/vin/tvin/viu/viuin.c b/drivers/media/vin/tvin/viu/viu
 diff --git a/include/linux/amlogic/media/v4l2-ext/v4l2-controls-ext.h b/include/linux/amlogic/media/v4l2-ext/v4l2-controls-ext.h
 --- a/include/linux/amlogic/media/v4l2-ext/v4l2-controls-ext.h
 +++ b/include/linux/amlogic/media/v4l2-ext/v4l2-controls-ext.h
-@@ -0,10 +0,13 @@
+@@ -0,10 +0,12 @@
  #define V4L2_CID_EXT_CAPTURE_DIVIDE_FRAMERATE                                  \
  	(V4L2_CID_USER_EXT_CAPTURE_BASE + 8)
  
@@ -900,8 +920,7 @@ diff --git a/include/linux/amlogic/media/v4l2-ext/v4l2-controls-ext.h b/include/
 + * S_FMT size. Set on a running stream, the list starts at the next frame,
 + * and the inputs it left are given back once its first frame has landed.
 + * Each DONE buffer carries in its timecode the input that filled it in
-+ * userbits[0], the entries of its list in userbits[1] and the low byte of
-+ * the list's generation in userbits[2], stepped per adopted list.
++ * userbits[0] and the entries of its list in userbits[1].
   */
  #define V4L2_CID_EXT_CAPTURE_INPUT_SCHEDULE                                    \
  	(V4L2_CID_USER_EXT_CAPTURE_BASE + 9)

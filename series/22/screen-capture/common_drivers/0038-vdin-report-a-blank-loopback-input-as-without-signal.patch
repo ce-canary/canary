@@ -3,16 +3,16 @@ From: matthane <matthan.evans@icloud.com>
 Date: Sun, 15 Nov 2026 01:03:56 -0600
 Subject: [PATCH] vdin: report a blank loopback input as without signal
 
-vdin drops a blank loopback frame, for example during an HDMI mute, and
-tells the reader nothing, so a reader gives up on a capture that resumes
-with the picture. The size registers latch at a go_field and are not
-reset at a start, so the first interrupts after a start can read a frame
-from before it or a partial one.
+vdin drops a blank loopback frame, as during an HDMI mute, and tells the
+reader nothing, so a reader gives up on a capture that resumes. The
+first frame after a gap may be partial and is delivered with turns, and
+a blank vd1 on an interlaced output takes the frames of the screen too.
+An interrupt from before a start is read as a frame of the new stream.
 ---
- drivers/media/vin/tvin/vdin/vdin_drv.c     | 42 ++++++++++++++++++++--
- drivers/media/vin/tvin/vdin/vdin_drv.h     |  5 +++
- drivers/media/vin/tvin/vdin/vdin_v4l2_if.c | 16 +++++++++
- 3 files changed, 61 insertions(+), 2 deletions(-)
+ drivers/media/vin/tvin/vdin/vdin_drv.c     | 80 +++++++++++++++-------
+ drivers/media/vin/tvin/vdin/vdin_drv.h     |  6 ++
+ drivers/media/vin/tvin/vdin/vdin_v4l2_if.c | 16 +++++
+ 3 files changed, 77 insertions(+), 25 deletions(-)
 
 diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdin/vdin_drv.c
 --- a/drivers/media/vin/tvin/vdin/vdin_drv.c
@@ -35,67 +35,118 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdi
  		if (!(devp->flags & VDIN_FLAG_ISR_REQ)) {
  #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
  			ret = request_irq(devp->irq, vdin_v4l2_isr, IRQF_SHARED,
-@@ -0,7 +0,7 @@
+@@ -0,16 +0,6 @@
+ 	return true;
+ }
+ 
+-/* a blank input reports no lines, whatever the cut, the scaling or the field */
+-static bool vdin_is_v4l2_input_blank(struct vdin_dev_s *devp)
+-{
+-	if (!IS_LOOPBACK_SRC(devp->parm.port) || devp->work_mode != VDIN_WORK_MD_V4L)
+-		return false;
+-
+-	return vdin_get_active_h(devp) <= devp->vdin_input_data_threshold ||
+-	       vdin_get_active_v(devp) <= devp->vdin_input_data_threshold;
+-}
+-
+ static bool vdin_isneed_pcs_reset(struct vdin_dev_s *devp)
+ {
+ 	struct tvin_state_machine_ops_s *sm_ops = NULL;
+@@ -0,9 +0,8 @@
  	int ret = 0;
  	unsigned int offset;
  	unsigned int protect_mode;
 -	bool blank;
 +	bool blank, lost;
  	unsigned int input, mask;
- 	bool field, turns;
+-	bool turns;
  
-@@ -0,7 +0,41 @@
- 	 * does not hold the others
- 	 */
- 	turns = devp->vdin_v4l2.sched_armed > 1 || devp->vdin_v4l2.pend_num;
+ 	if (!devp)
+ 		return IRQ_HANDLED;
+@@ -0,23 +0,60 @@
+ 		goto irq_handled;
+ 	}
+ 
+-	/* with turns the frame is recycled and the turn passes, so a blank tap
+-	 * does not hold the others
+-	 */
+-	turns = devp->vdin_v4l2.sched_armed > 1 || devp->vdin_v4l2.pend_num;
 -	blank = vdin_is_v4l2_input_blank(devp);
+-	if ((!vdin_is_input_valid(devp) &&
+-	     (devp->vdin_function_sel & VDIN_NOT_DATA_INPUT_DROP)) || blank) {
 +	/* the shadows describe no frame of this stream before one began */
-+	blank = devp->curr_wr_vfe && vdin_is_v4l2_input_blank(devp);
-+	/* the input of the frame that just finished, as userbits[0] names it */
-+	vfe = turns ? devp->last_wr_vfe : NULL;
-+	if (vfe)
-+		input = vfe->v4l2_entries ? vfe->v4l2_input : devp->vdin_v4l2.input;
-+	else if (turns)
-+		input = devp->vdin_v4l2.sched_cur;
-+	else
-+		input = devp->vdin_v4l2.sched_armed ? devp->vdin_v4l2.run[0] :
-+			devp->vdin_v4l2.input;
-+	if (!vfe || !vfe->v4l2_unlanded) {
-+		/* at most one judged read per start can hold a stale or partial latch,
-+		 * so no signal takes two blank reads in a row
++	if (IS_LOOPBACK_SRC(devp->parm.port) && devp->work_mode == VDIN_WORK_MD_V4L &&
++	    devp->curr_wr_vfe) {
++		/* a blank input reports no lines, whatever the cut, the scaling or
++		 * the field
 +		 */
-+		lost = blank && (devp->vdin_v4l2.last_blank & BIT(input));
-+		if (blank)
-+			devp->vdin_v4l2.last_blank |= BIT(input);
-+		else
-+			devp->vdin_v4l2.last_blank &= ~BIT(input);
-+		/* the bit is written before the event, so ENUMINPUT after DQEVENT reads it */
-+		if (lost || (devp->vdin_v4l2.no_signal & BIT(input))) {
-+			struct v4l2_event ev = {
-+				.type = V4L2_EVENT_SOURCE_CHANGE,
-+				.id = input,
-+				.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION,
-+			};
++		blank = vdin_get_active_h(devp) <= devp->vdin_input_data_threshold ||
++			vdin_get_active_v(devp) <= devp->vdin_input_data_threshold;
++		/* the frame that just ended; a table that came late has none */
++		vfe = devp->last_wr_vfe ? devp->last_wr_vfe : devp->curr_wr_vfe;
++		mask = BIT(vfe->v4l2_input);
++		if (!vfe->v4l2_unlanded &&
++		    (!devp->v4l2_one_field || (devp->irq_cnt & 1))) {
++			/* the first frame after a gap may be partial */
++			if ((blank || (devp->vdin_v4l2.last_blank & mask)) && devp->last_wr_vfe) {
++				devp->last_wr_vfe->flag |= VF_FLAG_NEED_DROP;
++				vdin_drop_frame_info(devp, "blank or partial input");
++			}
++			/* at most one judged read per start can hold a stale or partial
++			 * latch, so no signal takes two blank reads in a row
++			 */
++			lost = blank && (devp->vdin_v4l2.last_blank & mask);
++			if (lost || (devp->vdin_v4l2.no_signal & mask)) {
++				struct v4l2_event ev = {
++					.type = V4L2_EVENT_SOURCE_CHANGE,
++					.id = vfe->v4l2_input,
++					.u.src_change.changes = V4L2_EVENT_SRC_CH_RESOLUTION,
++				};
 +
-+			if (lost)
-+				devp->vdin_v4l2.no_signal |= BIT(input);
++				/* ENUMINPUT after the event reads the new state */
++				if (lost)
++					devp->vdin_v4l2.no_signal |= mask;
++				else
++					devp->vdin_v4l2.no_signal &= ~mask;
++				v4l2_event_queue(&devp->video_dev, &ev);
++			}
++			if (blank)
++				devp->vdin_v4l2.last_blank |= mask;
 +			else
-+				devp->vdin_v4l2.no_signal &= ~BIT(input);
-+			v4l2_event_queue(&devp->video_dev, &ev);
++				devp->vdin_v4l2.last_blank &= ~mask;
++		} else if (blank) {
++			/* no client gets this one, but curr_wr_vfe holds the
++			 * frame after it
++			 */
++			devp->vdin_v4l2.last_blank |= BIT(devp->curr_wr_vfe->v4l2_input);
 +		}
 +	}
- 	if ((!vdin_is_input_valid(devp) &&
- 	     (devp->vdin_function_sel & VDIN_NOT_DATA_INPUT_DROP)) || blank) {
++	if (!vdin_is_input_valid(devp) &&
++		(devp->vdin_function_sel & VDIN_NOT_DATA_INPUT_DROP)) {
  		devp->vdin_irq_flag = VDIN_IRQ_FLG_FAKE_IRQ;
+ 		vdin_drop_frame_info(devp, "no data input");
+ 		if (vdin_dbg_en & 0x10)
+ 			devp->frame_drop_num = 6;
+-		if (!turns) {
+-			/* the frame held across the gap is not checked, so it is not put */
+-			if (blank)
+-				devp->chg_drop_frame_cnt = 1;
+-			goto irq_handled;
+-		}
++		goto irq_handled;
+ 	}
+ 
+ 	/* protect mem will fail sometimes due to no res from tee module */
 diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.h b/drivers/media/vin/tvin/vdin/vdin_drv.h
 --- a/drivers/media/vin/tvin/vdin/vdin_drv.h
 +++ b/drivers/media/vin/tvin/vdin/vdin_drv.h
-@@ -0,6 +0,11 @@
+@@ -0,6 +0,12 @@
  	 */
  	unsigned int held;
  	unsigned int pending;
-+	/* inputs whose last judged frame was blank, and those whose last two
-+	 * were, until released or stop_streaming
++	/* inputs whose last frame was blank or whose next one follows a blank
++	 * one, and those whose last two were blank, until released or
++	 * stop_streaming
 +	 */
 +	unsigned int last_blank;
 +	unsigned int no_signal;

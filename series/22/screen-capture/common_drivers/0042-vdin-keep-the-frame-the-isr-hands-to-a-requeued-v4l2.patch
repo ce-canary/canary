@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: matthane <matthan.evans@icloud.com>
+Date: Sun, 27 Dec 2026 21:54:16 -0600
+Subject: [PATCH] vdin: keep the frame the isr hands to a requeued v4l2 buffer
+
+QBUF returned the frame of a buffer to the pool and cleared the pointer
+to it afterwards. The isr could set the next frame in between, and the
+clear then lost it. The pool shrank by one frame each time, until the
+capture stopped.
+---
+ drivers/media/vin/tvin/vdin/vdin_v4l2_if.c | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/media/vin/tvin/vdin/vdin_v4l2_if.c b/drivers/media/vin/tvin/vdin/vdin_v4l2_if.c
+--- a/drivers/media/vin/tvin/vdin/vdin_v4l2_if.c
++++ b/drivers/media/vin/tvin/vdin/vdin_v4l2_if.c
+@@ -0,6 +0,7 @@
+ 	int ret = 0;
+ 	struct vb2_v4l2_buffer *vb = NULL;
+ 	struct vdin_vb_buff *vdin_buf = NULL;
++	struct vframe_s *vf;
+ 	unsigned int num_planes;
+ 	bool started;
+ 
+@@ -0,12 +0,13 @@
+ 	if (started) {
+ 		devp->vdin_v4l2.stats.que_cnt++;
+ 		if (!IS_ERR_OR_NULL(vdin_buf->v4l2_vframe_s)) {
+-			receiver_vf_put(vdin_buf->v4l2_vframe_s, devp->vfp);
++			vf = vdin_buf->v4l2_vframe_s;
++			/* the isr can set the next frame as soon as this one is back */
++			vdin_buf->v4l2_vframe_s = NULL;
++			receiver_vf_put(vf, devp->vfp);
+ 			dprintk(3, "[%s]vf idx:%d (0x%p) put back to pool,fd=%d\n",
+ 				__func__,
+-				vdin_buf->v4l2_vframe_s->index, devp->vfp, p->m.fd);
+-
+-			vdin_buf->v4l2_vframe_s = NULL;
++				vf->index, devp->vfp, p->m.fd);
+ 		} else {
+ 			dprintk(0, "err vf null\n");
+ 		}

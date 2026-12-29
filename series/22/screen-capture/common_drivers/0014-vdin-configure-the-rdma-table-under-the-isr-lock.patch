@@ -3,13 +3,14 @@ From: matthane <matthan.evans@icloud.com>
 Date: Sat, 14 Nov 2026 02:50:03 -0600
 Subject: [PATCH] vdin: configure the rdma table under the isr lock
 
-The rdma done callback configured the table from another cpu while the
-isr was still filling it. A v4l2 capture buffer could then hold a frame
-written with only part of its settings, such as the new write address
-with the previous frame's other register writes.
+The rdma done callback configures the table on another cpu while the
+isr still fills it, or while the isr configures it too. A v4l2 frame is
+then written with part of its settings, such as the new address with
+the previous frame's other registers. Or the second configure finds the
+table empty and cancels the one that was just armed.
 ---
- drivers/media/vin/tvin/vdin/vdin_drv.c | 4 ++++
- 1 file changed, 4 insertions(+)
+ drivers/media/vin/tvin/vdin/vdin_drv.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdin/vdin_drv.c
 --- a/drivers/media/vin/tvin/vdin/vdin_drv.c
@@ -21,7 +22,7 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdi
 +	unsigned long flags;
  	int ret;
  
-+	/* vdin_v4l2_isr fills the table under this lock */
++	/* the isr fills the table under this lock */
 +	spin_lock_irqsave(&devp->isr_lock, flags);
  	ret = rdma_config(devp->rdma_handle,
  			  (devp->rdma_enable & 1) ?
@@ -34,3 +35,35 @@ diff --git a/drivers/media/vin/tvin/vdin/vdin_drv.c b/drivers/media/vin/tvin/vdi
  
  	devp->rdma_irq_cnt++;
  	return;
+@@ -0,7 +0,6 @@
+ 
+ 	devp->vdin_irq_flag = 0;
+ 
+-	spin_unlock_irqrestore(&devp->isr_lock, flags);
+ #ifdef CONFIG_AMLOGIC_MEDIA_RDMA
+ 	if ((devp->flags & VDIN_FLAG_RDMA_ENABLE) &&
+ 	    (devp->flags_isr & VDIN_FLAG_RDMA_DONE)) {
+@@ -0,6 +0,7 @@
+ 			devp->flags_isr &= ~VDIN_FLAG_RDMA_DONE;
+ 	}
+ #endif
++	spin_unlock_irqrestore(&devp->isr_lock, flags);
+ 
+ #ifndef CONFIG_AMLOGIC_ZAPPER_CUT
+ 	vdin_sct_queue_work(devp);
+@@ -0,7 +0,6 @@
+ 
+ irq_handled:
+ 	devp->vdin_irq_flag = 0;
+-	spin_unlock_irqrestore(&devp->isr_lock, flags);
+ #ifdef CONFIG_AMLOGIC_MEDIA_RDMA
+ 	if ((devp->flags & VDIN_FLAG_RDMA_ENABLE) &&
+ 	    (devp->flags_isr & VDIN_FLAG_RDMA_DONE)) {
+@@ -0,6 +0,7 @@
+ 			devp->flags_isr &= ~VDIN_FLAG_RDMA_DONE;
+ 	}
+ #endif
++	spin_unlock_irqrestore(&devp->isr_lock, flags);
+ 	isr_log(devp->vfp);
+ 
+ 	return IRQ_HANDLED;

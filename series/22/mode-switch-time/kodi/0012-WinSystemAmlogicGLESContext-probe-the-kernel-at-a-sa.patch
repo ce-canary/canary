@@ -86,9 +86,9 @@ diff --git a/xbmc/windowing/amlogic/AMLDisplay.cpp b/xbmc/windowing/amlogic/AMLD
 +// the committed mode blob, not the connector's mode list: 3D frame packing commits a synthetic mode
 +int CAMLDRMUtils::aml_test_drmDevice_active(uint32_t flags)
 +{
-+  const int modeBlobId = get_drmProp(m_crtc->crtc_id, "MODE_ID", DRM_MODE_OBJECT_CRTC);
-+  const int fractionalRate =
-+      get_drmProp(m_connector->connector_id, "FRAC_RATE_POLICY", DRM_MODE_OBJECT_CONNECTOR);
++  const int modeBlobId = get_drmProps(m_crtc->crtc_id, {"MODE_ID"}, DRM_MODE_OBJECT_CRTC)[0];
++  const int fractionalRate = get_drmProps(m_connector->connector_id, {"FRAC_RATE_POLICY"},
++                                          DRM_MODE_OBJECT_CONNECTOR)[0];
 +  if (modeBlobId <= 0 || fractionalRate < 0)
 +    return -ENOENT;
 +
@@ -185,9 +185,9 @@ diff --git a/xbmc/windowing/amlogic/AMLDisplay.h b/xbmc/windowing/amlogic/AMLDis
                                        std::string framebuffer_name);
    int aml_get_drmDevice();
 +  int aml_test_drmDevice_active(uint32_t flags);
-   int get_drmProp(unsigned int id,
-                   std::string name,
-                   unsigned int obj_type,
+   //! the values of `names` from one read of the object, -1 where it has none; data takes the blob
+   //! of a blob property, so it goes with one name
+   std::vector<int> get_drmProps(unsigned int id,
 @@ -0,10 +0,11 @@
    void aml_drmDevice_vsync() { m_amlDRMUtils->aml_drmDevice_vsync(); };
    bool aml_get_display_connected() const { return m_amlDRMUtils->aml_get_drmDevice_connected(); }

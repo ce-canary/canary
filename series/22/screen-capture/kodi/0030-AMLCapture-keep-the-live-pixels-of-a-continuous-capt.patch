@@ -26,12 +26,12 @@ diff --git a/xbmc/utils/AMLCapture.cpp b/xbmc/utils/AMLCapture.cpp
 +      streamHeight = m_streamHeight;
 +    }
  
-     const bool ok =
--        m_session->Read(AMLCaptureInput::SCREEN, m_streamWidth, m_streamHeight,
-+        m_session->Read(AMLCaptureInput::SCREEN, streamWidth, streamHeight,
-                         [&dst](const AMLCaptureFrame& frame, CAMLCaptureConvert& convert) {
-                           return convert.Convert(frame.image, frame.color, AMLCaptureCoding(), dst);
-                         });
+     const bool ok = m_session->Read(
+-        AMLCaptureInput::SCREEN, m_streamWidth, m_streamHeight,
++        AMLCaptureInput::SCREEN, streamWidth, streamHeight,
+         [&dst](const AMLCaptureFrame& frame, CAMLCaptureConvert& convert)
+         { return convert.Convert(frame.image, frame.color, AMLCaptureCoding(), dst); });
+     return ok ? m_buffer.get() : nullptr;
 @@ -0,6 +0,23 @@
  
    void Unlock() override { m_lock.unlock(); }
